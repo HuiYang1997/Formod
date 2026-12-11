@@ -738,7 +738,7 @@ class dominant_ini(trace_inference):
             self.logger.debug("+++++++++++++el_plus_paths_H:++++++++++++++++ ")
             pprint(self.el_plus_paths_H)
             
-            self.logger.info(f"Found {len(result['all_chains'])} chains")
+            self.logger.info(f"Found {len(self.el_plus_chains)} chains")  # FIX: 'result' is unset when loaded from the cache
             self.logger.info(f"Computed {len(self.el_plus_paths_G)} paths in G, {len(self.el_plus_paths_H)} aggregated paths with H")
         
         # Save EL+ data in initialize mode
