@@ -661,6 +661,12 @@ class dominant_ini(trace_inference):
         self.role_inclusion_axioms = {}  # (r1, r2) -> "SubObjectPropertyOf(<r1> <r2>)"
         self.role_chain_axioms = {}      # (t, r, s) -> "SubObjectPropertyOf(ObjectPropertyChain(<r> <s>) <t>)"
         self.role_tuple_to_str = {}      # Combined mapping for trace_inference compatibility
+        if "chainid" in FIX:  # FIX(chainid): map the chain labels c<k> to the source axiom (they were never exported)
+            for (r, s, t), label in self.trs2id.items():
+                source = self.dic_tr_s_original[t, r]
+                if not isinstance(source, dict):
+                    raise ValueError("Missing chain provenance. Rerun --init --el-plus.")
+                self.indE2id_original_axiom[label] = source[s]
 
         self.role_axiom_str2id = copy.deepcopy(self.ontology.axioms_RI)
         self.role_axiom_str2id.update(self.ontology.axioms_RC)

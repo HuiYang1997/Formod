@@ -2,7 +2,7 @@
 import os
 
 # FIX(switches): an explicit allowlist makes typos visible at startup.
-TAGS = frozenset("edgedir terminal conjunction goalpairs leftgci tracebranch joinid loop tupleiri cnfseen multidef sigorder cycleleaf nestedterminal horncheck absorbed".split())
+TAGS = frozenset("edgedir terminal conjunction goalpairs leftgci tracebranch joinid loop tupleiri cnfseen multidef sigorder cycleleaf nestedterminal horncheck absorbed chainid".split())
 value = os.environ.get("FORMOD_FIX", "all").strip()
 # FIX(eqtax): not in TAGS; under 'all' it is used only if the taxonomy has equivalence groups, 'eqtax' forces it.
 requested = frozenset(t.strip() for t in value.split(","))

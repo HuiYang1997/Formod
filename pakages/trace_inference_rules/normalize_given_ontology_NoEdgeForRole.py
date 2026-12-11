@@ -63,10 +63,12 @@ def normalize(path_ontology, name_ontology):
         return result.replace('SubClassOf(', '(implies ').replace('EquivalentClasses(', '(equivalent ').replace(
             'ObjectSomeValuesFrom(', '(some ').replace('ObjectIntersectionOf(', '(and ')
 
+    chain_ids = {}  # FIX(chainid): (t, r) -> {s: index of the chain axiom among the logical rows}
     def update_dic_r_s_t(a):
         nonlocal dic_t_r, dic_t_s, dic_tr_s, relation2id, count_r
         a_s = a.split('#r')[1:]
         r, s, t = int(a_s[0].split('>')[0]), int(a_s[1].split('>')[0]), int(a_s[2].split('>')[0])
+        chain_ids.setdefault((t, r), {})[s] = len(axiom_ini) + len(axiom_ini_role) + len(axiom_rst)
         if t in dic_t_r:
             dic_t_r[t].add(r)
         else:
@@ -322,7 +324,8 @@ def normalize(path_ontology, name_ontology):
     with open('{}/data/dic_tr_s.pickle'.format(path_ontology), 'wb') as f:
         pickle.dump(dic_tr_s_new, f)
     with open('{}/data/dic_tr_s_original.pickle'.format(path_ontology), 'wb') as f:
-        pickle.dump(dic_tr_s, f)
+        # FIX(chainid): same keys in the same order, with the source index of each chain
+        pickle.dump({k: {x: chain_ids[k][x] for x in v} for k, v in dic_tr_s.items()} if "chainid" in FIX else dic_tr_s, f)
 
     jsobj_n = json.dumps(id_normalize2id_original_axiom)
     fileObject_n = open('{}/data/id_normalize2id_original_axiom.json'.format(path_ontology), 'w')
