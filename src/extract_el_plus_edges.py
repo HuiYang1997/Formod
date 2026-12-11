@@ -226,7 +226,7 @@ class _RoleChainBuilder:
             If a loop is detected in the role hierarchy.
         """
         if not self.roles:
-            return [], []
+            return {}  # FIX: callers expect a dict (EL+ mode on an ontology without role axioms)
         
         # Run loop detection first - raises error if loop found
         self.detect_loops()
