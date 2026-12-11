@@ -277,6 +277,7 @@ class dominant_ini(trace_inference):
         
         # FIX(absorbed): only primitive left-conjunction GCIs need this index.
         self.raw_conjunctions = []
+        self.left_conjuncts = set()  # FIX(terminal): names used as a conjunct on a left-hand side
         self.initialize_indexed_and_hyper_edges()
         self.initialize_direct_subsumption(start)
         if self.verbose:
@@ -305,6 +306,8 @@ class dominant_ini(trace_inference):
             self.H.concept_non_terminology = {n for n in self.concept_appear_count}
         else:
             self.H.concept_non_terminology = {n for n in self.concept_appear_count if self.concept_appear_count[n] > 1}
+            if "terminal" in FIX:  # FIX(terminal): a left conjunct is a further axiom about that name
+                self.H.concept_non_terminology |= self.left_conjuncts
             if self.verbose:
                 self.logger.info(f"non terminology concept: {len(self.H.concept_non_terminology)}")
         
@@ -458,6 +461,7 @@ class dominant_ini(trace_inference):
                     if not type_normal:  # (implies (and...) ...)
                         if "absorbed" in FIX:  # FIX(absorbed): keep original conjunction and head.
                             self.raw_conjunctions.append((first, rest[0]))
+                        self.left_conjuncts.update(first)
                         self.H.add_edge(set(first), {rest[0]}, {"h": ind_a})
                         concept_left = rest[0]
                         id_H = self.H.get_hyperedge_id(set(first), {rest[0]})
@@ -546,13 +550,18 @@ class dominant_ini(trace_inference):
         # supplies a named start for an existing G role edge. The tracer must still
         # prove the named pair. Leave the strict taxonomy and proper H roots alone.
         if self.raw_conjunctions:
+            # FIX(absorbed): in EL mode self.M also holds role-chain consequences that G does not have;
+            # there trust M only for taxonomy pairs or names that are equivalent.
+            strict = not self.el_plus_mode and self.ontology.axioms_RC
             extra = defaultdict(set)
             for body, head in self.raw_conjunctions:
                 if not self.G.has_node(head) or not self.G.get_forward_star(head):
                     continue
                 for name in body:
-                    if name != head and all(str(self.concepts2id[name]) in self.M[str(self.concepts2id[b])]
-                                            for b in body):
+                    n = str(self.concepts2id[name])
+                    if name != head and all(n in self.M[str(self.concepts2id[b])] and (
+                            not strict or b == name or b in self.subsumptions.get(name, ())
+                            or str(self.concepts2id[b]) in self.M[n]) for b in body):
                         extra[name].add(head)
             if extra:
                 self.G.subsumptions = dict(self.subsumptions)
@@ -2133,11 +2142,21 @@ def _sig_ids(sig_path, start=None, end=None):
     return ids
 
 
-def _wait_for_worker_threads(max_wait=300):
+def _wait_for_worker_threads(max_wait=300, stop_children=False):
     # FIX: func_timeout only *asks* its worker thread to stop; if that thread is blocked in os.system (the
     # numOfJust JVM) it keeps running on the shared object `m` and the shared filter_* files while the next
     # signature starts. Wait until the timed-out worker is really gone before continuing.
     deadline = time.time() + max_wait
+    if stop_children:  # after a timeout the worker is usually blocked in os.system (numOfJust JVM): stop it
+        try:
+            import psutil
+            for c in psutil.Process().children(recursive=True):
+                try:
+                    c.kill()
+                except psutil.Error:
+                    pass
+        except ImportError:
+            pass
     for t in threading.enumerate():
         if t is threading.current_thread() or t is threading.main_thread():
             continue
@@ -2281,7 +2300,7 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
         except FunctionTimedOut:
             # FIX: a timeout used to drop the signature without any trace; record it.
             time_out_list.append(k)
-            _wait_for_worker_threads()
+            _wait_for_worker_threads(stop_children=True)
             shutil.rmtree(f'{m.query_path}/{k}', ignore_errors=True)
             write_status(k=k, status='timeout', time_total_s=round(time.time() - s_t_k, 5),
                          message=f'timeout after {FORMOD_TIMEOUT}s')

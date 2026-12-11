@@ -44,7 +44,8 @@ class Direct_hyper_graph(DirectedHypergraph):
 
     def add_edge(self, head, tail, attribute={}):  # attributes : role --> axioms_id
         try:
-            h_id = self.get_hyperedge_id(tail, head)
+            # FIX(edgedir): the edge being added runs from `head` to `tail`; (tail, head) found the opposite one.
+            h_id = self.get_hyperedge_id(head, tail) if "edgedir" in FIX else self.get_hyperedge_id(tail, head)
             new_attribute = {**self.get_hyperedge_attributes(h_id), **attribute}
             self.add_hyperedge(head, tail, new_attribute)
         except ValueError:
