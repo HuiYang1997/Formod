@@ -62,23 +62,14 @@ For convenience, a Docker image of the resolution algorithm is also available:
 
 The statistical results of the resulting pseudo-modules are saved in `record.csv`.
 
-## Repairs and run options (December 2026)
-
-This version repairs several cases in which the clause set $\mathcal{C}_\Sigma$ missed derivations, so that some pseudo-minimal modules were not found. The repairs are on by default. Each one can be switched off with the environment variable `FORMOD_FIX`:
-
-- `FORMOD_FIX=all` (default): all repairs;
-- `FORMOD_FIX=none`: the behaviour of the previous version;
-- `FORMOD_FIX=terminal,loop,...`: only the listed repairs.
-
-The repair names are `terminal`, `conjunction`, `goalpairs`, `leftgci`, `tracebranch`, `joinid`, `loop`, `tupleiri`, `multidef`, `sigorder`, `cycleleaf`, `nestedterminal`, `absorbed`, `cnfseen` and `horncheck`; the optional `eqtax` (merge equivalent names in the taxonomy) is off unless listed. An unknown name stops the program at startup.
-
-Further options:
+## Run options
 
 - `python ForMod.py <name> <start> <end>` processes only the signatures `sig/<k>` with `start <= k < end`.
-- The cache written by `--init` records the ontology file and the mode; a later run on a different file or mode stops and asks for `--init`.
-- `PYTHONHASHSEED` is pinned to `0` (unless set), so repeated runs give the same modules.
+- `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `FORMOD_FIX=none` gives the previous behaviour, a comma list (e.g. `terminal,loop`) only the listed repairs; tag names are in `src/fix_flags.py`. The optional `eqtax` (merge equivalent names) is off unless listed.
 - `FORMOD_TIMEOUT`: time limit per signature in seconds (default 60).
 - `FORMOD_RUN_DIR`: directory for the per-signature results (default: the workspace), so several runs can share one `--init` cache.
-- `FORMOD_NO_TERM_OPT=1`: switch off the optimisation for acyclic terminologies.
 - `FORMOD_ELK_JAVA_OPTS`, `FORMOD_NUMJUST_JAVA_OPTS`: JVM options for the ELK and helper calls, e.g. `-Xmx8g`.
+- `FORMOD_NO_TERM_OPT=1`: switch off the optimisation for acyclic terminologies.
 - `FORMOD_DEBUG=1`: print the debugging output.
+
+The cache written by `--init` records the ontology file and the mode; a run on another file or mode asks for `--init` again. `PYTHONHASHSEED` is pinned to `0` (unless set), so repeated runs give the same modules.
