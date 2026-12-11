@@ -1123,7 +1123,8 @@ class dominant_ini(trace_inference):
 
         path_sub = self.run_dir + 'filter_subsumption.txt'
         with open(path_sub, 'w') as f:
-            f.write('\n'.join([k for k in self.owl2ind.keys() if len(k.split(" "))==2]) + '\n')
+            queries = [k for k in self.owl2ind.keys() if len(k.split(" "))==2]
+            f.write('\n'.join(queries) + '\n')
 
         # compute dominance
         path_result = self.run_dir + 'filter_result.txt'
@@ -1134,7 +1135,10 @@ class dominant_ini(trace_inference):
         # FIX: optional JVM options for the helper JVM (env FORMOD_NUMJUST_JAVA_OPTS, e.g. -Xmx2g); default: none, as before.
         java_numjust = f"java {os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', '')} -jar pakages/numjust/numOfJust.jar {path_owl} {path_sub} {path_result}"
         command = f"{java_numjust} | grep '^[0-9]*$' | tail -n 1 > /dev/null"
-        os.system(command)
+        if queries:
+            os.system(command)
+        else:  # FIX: no pair to check; the helper would throw ArrayIndexOutOfBoundsException on the empty query file
+            open(path_result, 'w').close()
         # FIX: the helper JVM occasionally fails to start on a loaded node; retry up to 2 times, showing the full
         # java output, before giving up (-> FileNotFoundError below -> status 'error' for this signature).
         for attempt in (1, 2):
