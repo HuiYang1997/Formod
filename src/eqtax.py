@@ -1,9 +1,8 @@
-"""Optional named-taxonomy expansion for ELK Functional Syntax output."""
-import re
+"""Named-taxonomy expansion (quotient by the equivalence groups) for the ELK taxonomy."""
 from collections import defaultdict, deque
 
 
-def expanded_named_taxonomy(path, names):
+def expanded_named_taxonomy(direct, equivalences, names):
     # FIX(eqtax): merge equivalent names before taking strict superclass closure.
     parent = {}
 
@@ -14,30 +13,26 @@ def expanded_named_taxonomy(path, names):
             name = parent[name]
         return name
 
-    edges = []
-    with open(path) as stream:
-        for line in stream:
-            match = re.fullmatch(r'(SubClassOf|EquivalentClasses)\(((?:<[^>]+>\s*)+)\)\s*', line.strip())
-            if not match:
-                continue
-            members = [n for n in re.findall(r'<([^>]+)>', match[2]) if n in names]
-            if match[1] == 'SubClassOf':
-                if len(members) == 2:
-                    edges.append(members)
-            elif members:
-                anchor = root(members[0])
-                for n in members[1:]:
-                    parent[root(n)] = anchor
+    for members in equivalences:
+        anchor = root(members[0])
+        for n in members[1:]:
+            parent[root(n)] = anchor
+    # FIX(eqtax): keep every taxonomy edge and drop unknown names only at the end, so that x <= X, X == A,
+    # X <= B with X outside `names` still gives x <= A, B.
     groups = defaultdict(set)
-    for n in set(parent).union(n for edge in edges for n in edge):
-        groups[root(n)].add(n)
     supers = defaultdict(set)
     children = defaultdict(set)
-    for a, b in edges:
-        left, right = root(a), root(b)
-        if left != right:
-            supers[left].add(right)
-            children[right].add(left)
+    for a, targets in direct.items():
+        left = root(a)
+        for b in targets:
+            right = root(b)
+            if left != right:
+                supers[left].add(right)
+                children[right].add(left)
+    for n in list(parent):
+        g = groups[root(n)]
+        if n in names:
+            g.add(n)
     # Process the quotient from top to bottom. Inter-member edges are never fed
     # into this DAG and no class ever becomes its own proper superclass.
     remaining = {n: len(supers[n]) for n in groups}

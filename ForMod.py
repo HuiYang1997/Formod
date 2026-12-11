@@ -1,4 +1,4 @@
-from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
+from src.fix_flags import FIX, requested  # FIX(switches): process-wide review configuration
 # from src.preprocessing_terminology import initializing
 # %%
 from halp.directed_hypergraph import DirectedHypergraph
@@ -519,6 +519,7 @@ class dominant_ini(trace_inference):
             # print("=======calculate direct subsumption of terminology====")
             # os.system(f'java -jar pakages/elk-tools/elk-standalone.jar -i pakages/elk-tools/{self.name_ontology}_terminology.owl -c -o {path}')
 
+            groups = []  # FIX(eqtax): named equivalence groups of the taxonomy, collected in the same pass
             with open(path, 'r') as f:
                 data = f.readlines()
                 for row in data:
@@ -530,8 +531,16 @@ class dominant_ini(trace_inference):
                             self.subsumptions_direct[f_id].add(l_id)
                         else:
                             self.subsumptions_direct[f_id] = {l_id}
+                    elif row.startswith('EquivalentClasses(<') and row.count('(') == 1:
+                        groups.append(re.findall(r'<([^>]+)>', row))
 
-            self.subsumptions = unfold(self.subsumptions_direct)
+            # FIX(eqtax): with equivalent names unfold() misses A <= C for A == B, B <= C (and A <= B itself);
+            # use the quotient then (default 'all': only if the taxonomy has groups; FORMOD_FIX=none: never).
+            if "eqtax" in FIX or (groups and "all" in requested):
+                from src.eqtax import expanded_named_taxonomy
+                self.subsumptions = expanded_named_taxonomy(self.subsumptions_direct, groups, self.concepts2id)
+            else:
+                self.subsumptions = unfold(self.subsumptions_direct)
             if self.initialize_mode:  # FIX: this (never re-read) pickle was rewritten at every launch; only with --init now
                 with open(self.path + 'data_preprocess/subsumption_terminology.owl', 'wb') as f:
                     pickle.dump(self.subsumptions, f)
@@ -539,11 +548,6 @@ class dominant_ini(trace_inference):
             with open(self.path + 'data_preprocess/subsumption_terminology.owl', 'rb') as f:
                 self.subsumptions = pickle.load(f)
 
-        # FIX(eqtax): optional in-memory expansion; keep the stored legacy pickle compatible.
-        if "eqtax" in FIX:
-            from src.eqtax import expanded_named_taxonomy
-            self.subsumptions = expanded_named_taxonomy(
-                self.path + 'data_preprocess/subsumption_direct_terminology.owl', self.concepts2id)
         self.H.subsumptions = self.subsumptions
         self.G.subsumptions = self.subsumptions
         # FIX(absorbed): if one conjunct entails every other conjunct, this GCI
