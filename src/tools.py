@@ -1,3 +1,7 @@
+import os as _os
+if _os.environ.get('FORMOD_DEBUG', '0') in ('', '0'):
+    def print(*args, **kwargs):  # FIX: debugging dumps only with FORMOD_DEBUG=1 (they distort per-query times)
+        pass
 import os
 from copy import deepcopy
 import signal

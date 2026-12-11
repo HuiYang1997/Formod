@@ -1,3 +1,8 @@
+from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
+import os as _os
+if _os.environ.get('FORMOD_DEBUG', '0') in ('', '0'):
+    def print(*args, **kwargs):  # FIX: debugging dumps only with FORMOD_DEBUG=1 (they distort per-query times)
+        pass
 import copy
 
 from halp.directed_hypergraph import DirectedHypergraph
@@ -59,6 +64,9 @@ class Direct_hyper_graph(DirectedHypergraph):
                 # or (ii) A appears on the left of axioms more than once
                 if node not in self.sig_c and node not in self.concept_non_terminology:
                     continue
+                # FIX(terminal): expose a terminal only from an eligible hidden H source.
+                if "terminal" in FIX and node not in self.sig_c and node_next in self.sig_c:
+                    self.nn.setdefault(node_next, set()).add(node)
                 if self.has_node(node_next) and self.get_forward_star(node_next):
                     if node_next in self.nn:
                         self.nn[node_next].add(node)
@@ -66,6 +74,61 @@ class Direct_hyper_graph(DirectedHypergraph):
                         self.nn[node_next] = {node}
 
                     yield node_next, iter(self.get_forward_star(node_next))
+
+    # FIX(terminal): this is one binary resolution step, using the original two proof IDs.
+    def join_terminals(self, middles):
+        graph = self.subgraph_sig
+        # FIX(nestedterminal): a hidden filler with several alternative descriptions
+        # may use any signature-bodied one. Follow deeper dependencies only when
+        # there is a single incoming edge. Never enumerate a product of branches.
+        def ground(proof, active):
+            tail = graph.get_hyperedge_tail(proof)
+            concept = graph.get_hyperedge_attribute(proof, "concept")
+            hidden = tail - self.sig_c
+            if not hidden:
+                yield tail, concept, [proof]
+            elif len(hidden) == 1 and not hidden & active:
+                name, = hidden
+                incoming = graph.get_backward_star(name)
+                for source in incoming:
+                    if len(incoming) > 1 and not graph.get_hyperedge_tail(source) <= self.sig_c:
+                        continue
+                    for atoms, body, premises in ground(source, active | {name}):
+                        _, resolved = graph.replace(concept, f"<{name}>", body)
+                        yield (tail - hidden) | atoms, resolved, [proof] + premises
+
+        ends = [(m, t, e) for e, (m, t) in graph.id2subsumptions.items()
+                if "terminal" in FIX and m in middles and t in self.sig_c and graph.has_node(m)]
+        if "nestedterminal" in FIX:
+            ends.extend((t, t, None) for t in self.sig_c if graph.has_node(t))
+        additions = {}
+        for middle, target, link in ends:
+            for proof in graph.get_backward_star(middle):
+                head = graph.get_hyperedge_head(proof)
+                if not any(x.startswith("(") for x in head):
+                    continue
+                hidden = graph.get_hyperedge_tail(proof) - self.sig_c
+                if not hidden and link is None or hidden and "nestedterminal" not in FIX:
+                    continue
+                for tail, conjuncts, premises in ground(proof, {middle}):
+                    if any(isinstance(x, str) and (x == f"<{target}>" or
+                           target in self.subsumptions.get(x[1:-1], ())) for x in conjuncts):
+                        continue
+                    if hidden:
+                        parts, _ = graph.replace(conjuncts, "<>", [])
+                        expression = parts[0] if len(parts) == 1 else "(and " + " ".join(parts) + ")"
+                    else:
+                        expression = next(x for x in head if x != middle)
+                    terminal = frozenset((target, expression))
+                    if graph.has_hyperedge(tail, terminal):
+                        continue
+                    key = frozenset(tail), terminal
+                    if key not in additions:
+                        additions[key] = (conjuncts, [])
+                    additions[key][1].append(premises + ([link] if link is not None else []))
+        for (tail, terminal), (body, proofs) in additions.items():
+            edge = graph.add_hyperedge(tail, terminal, {"concept": body})
+            graph.subH_id_inferences[edge] = proofs
 
     def renew_subgraph_sig(self, tail, head, role='h', axiom_id=None):
         if role == 'h' or role == '':
@@ -84,7 +147,7 @@ class Direct_hyper_graph(DirectedHypergraph):
         sub_h_id = self.subgraph_sig.get_hyperedge_id(tail, head)
 
         # axiom_id is "None" when it is not corresponding to an axiom in ontology
-        if axiom_id:
+        if axiom_id is not None:  # FIX: was `if axiom_id:`, which dropped the axiom with index 0
             self.subgraph_sig.subH_id_inferences[sub_h_id] = [[axiom_id]]
             self.axioms_id.add(axiom_id)
 
@@ -101,6 +164,8 @@ class Direct_hyper_graph(DirectedHypergraph):
         # Explicitly tracks the set of visited nodes
         visited_nodes = set()
         valid_nodes = set()
+        # FIX(conjunction): queued heads and valid tail witnesses have different lifetimes.
+        queued = set(source_nodes)
 
         # for n in source_nodes:
         #     self.nn[n] = {n}
@@ -114,7 +179,7 @@ class Direct_hyper_graph(DirectedHypergraph):
             current_node = Q.get()
             # At current_node, we can traverse each hyperedge in its forward star
             for node_next, forward_star_iter in self.get_forward_edges(current_node):
-                if node_next in visited_nodes:
+                if node_next in (valid_nodes if "conjunction" in FIX else visited_nodes):
                     continue
 
                 f_add = False
@@ -141,7 +206,9 @@ class Direct_hyper_graph(DirectedHypergraph):
                                 # the set of head nodes of the hyperedge; visit each head node
                                 if head_node not in self.sig_c and flag_add:
                                     self.node_start.add(head_node)
-                                if head_node not in visited_nodes and head_node != current_node:
+                                # FIX(conjunction): a taxonomy visit must not suppress a newly reached H head.
+                                if head_node not in (queued if "conjunction" in FIX else visited_nodes) and head_node != current_node:
+                                    queued.add(head_node)
                                     Q.put(head_node)
                 if f_add:
                     valid_nodes.add(node_next)

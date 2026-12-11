@@ -1,3 +1,8 @@
+from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
+import os as _os
+if _os.environ.get('FORMOD_DEBUG', '0') in ('', '0'):
+    def print(*args, **kwargs):  # FIX: debugging dumps only with FORMOD_DEBUG=1 (they distort per-query times)
+        pass
 import pprint
 from halp.directed_hypergraph import DirectedHypergraph
 from itertools import product
@@ -78,36 +83,41 @@ class subH(DirectedHypergraph):
 
             concept_b = self.get_hyperedge_attribute(e_b, 'concept')
 
-            if f'<{new_head}>' not in concept_b:
-                new_concept_list, new_C = self.replace(concept_f, f"<{A}>", concept_b)
-                if len(new_C) == 1:
-                    new_concept = new_concept_list[0]
-                else:
-                    new_concept = f"(and {' '.join(new_concept_list)})"
-                # new_C = [a.replace(f"<{A}>", b_c) for a in concept_f if a != f"<{A}>"]
-                # if f"<{A}>" in concept_f:
-                #     for C_b in concept_b:
-                #         if C_b not in new_C:
-                #             new_C.append(C_b)
-                # new_C.sort()
-                #
-                # if len(new_C) > 1:
-                #     new_concept = f'(and {" ".join(new_C)})'
-                # else:
-                #     new_concept = new_C[0]
+            # FIX(loop): check the substituted expression. Only a top-level occurrence
+            # of the head makes the resolvent tautological.
+            if "loop" not in FIX and f'<{new_head}>' in concept_b:
+                continue
+            new_concept_list, new_C = self.replace(concept_f, f"<{A}>", concept_b)
+            if "loop" in FIX and f'<{new_head}>' in new_C:
+                continue
+            if len(new_C) == 1:
+                new_concept = new_concept_list[0]
+            else:
+                new_concept = f"(and {' '.join(new_concept_list)})"
+            # new_C = [a.replace(f"<{A}>", b_c) for a in concept_f if a != f"<{A}>"]
+            # if f"<{A}>" in concept_f:
+            #     for C_b in concept_b:
+            #         if C_b not in new_C:
+            #             new_C.append(C_b)
+            # new_C.sort()
+            #
+            # if len(new_C) > 1:
+            #     new_concept = f'(and {" ".join(new_C)})'
+            # else:
+            #     new_concept = new_C[0]
 
-                # add new edge if not exist
-                try:
-                    self.get_hyperedge_id(new_tail, {new_head, new_concept})
-                except ValueError:
-                    self.add_hyperedge(new_tail, {new_head, new_concept}, {'concept': new_C})
-                    
-                new_id = self.get_hyperedge_id(new_tail, {new_head, new_concept})
-                # record as inferences
-                if new_id in self.subH_id_inferences:
-                    self.subH_id_inferences[new_id].append([e_b, e_f])
-                else:
-                    self.subH_id_inferences[new_id] = [[e_b, e_f]]
+            # add new edge if not exist
+            try:
+                self.get_hyperedge_id(new_tail, {new_head, new_concept})
+            except ValueError:
+                self.add_hyperedge(new_tail, {new_head, new_concept}, {'concept': new_C})
+                
+            new_id = self.get_hyperedge_id(new_tail, {new_head, new_concept})
+            # record as inferences
+            if new_id in self.subH_id_inferences:
+                self.subH_id_inferences[new_id].append([e_b, e_f])
+            else:
+                self.subH_id_inferences[new_id] = [[e_b, e_f]]
 
         if delete_type == 'all':
             self.remove_node(A)
@@ -125,7 +135,8 @@ class subH(DirectedHypergraph):
                              self.node_iterator() if n[0] != '(' and n[0] != '<' and n not in preserve_nodes}
 
         print("**************nodes3degree**************")
-        pprint.pprint(self.nodes2degree)
+        if _os.environ.get('FORMOD_DEBUG', '0') not in ('', '0'):  # FIX: debug only
+            pprint.pprint(self.nodes2degree)
         # forget all nodes with degree 0
         nodes_to_delete = set()
         for A in self.nodes2degree:

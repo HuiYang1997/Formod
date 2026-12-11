@@ -1,3 +1,4 @@
+from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 import time
 import copy
 import json
@@ -336,6 +337,12 @@ def normalize(path_ontology, name_ontology):
         :return: "some r A", "N"
         '''
         nonlocal count_c, r2A_correspond
+        # FIX(leftgci): get the filler from the existential, independent of its side.
+        if "leftgci" in FIX and a.startswith(("(implies (some ", "(equivalent (some ")):
+            role, filler, head = [part.split(">")[0] for part in a.split("<")[1:]]
+            r_id, A_id = int(role[2:]), int(filler[2:])
+            r2A_correspond.setdefault(r_id, set()).add(A_id)
+            return r_id * count_c + A_id, int(head[2:])
         ND = a.split('<')[1].split('>')[0]
         r_id = int(a.split('#r')[1].split('>')[0])
         A_id = int(a.split('#')[-1].split('>')[0][1:])
@@ -358,7 +365,13 @@ def normalize(path_ontology, name_ontology):
             r_A_id, N_id = get_r_A(a)
             if a[1] == 'e':
                 r_A_appear2id[r_A_id] = str(N_id)
-                dicND2r_A[N_id] = [N_id, r_A_id]
+                # FIX(multidef): one name may define several existential expressions.
+                if "multidef" in FIX:
+                    members = dicND2r_A.setdefault(N_id, [N_id])
+                    if r_A_id not in members:
+                        members.append(r_A_id)
+                else:
+                    dicND2r_A[N_id] = [N_id, r_A_id]
                 Defined_r_A.add(r_A_id)
             else:
                 assert a[1] == 'i'

@@ -1,3 +1,8 @@
+from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
+import os as _os
+if _os.environ.get('FORMOD_DEBUG', '0') in ('', '0'):
+    def print(*args, **kwargs):  # FIX: debugging dumps only with FORMOD_DEBUG=1 (they distort per-query times)
+        pass
 import os
 
 from pakages.resolution.tools import renew
@@ -122,6 +127,10 @@ class cluster:
 
 
         # check if one of Ai is in signature
+        # FIX(sigorder): two visible fillers denote their actual class names. A singleton
+        # list of strict superclasses of A2 is not evidence that A1 is below A2.
+        if "sigorder" in FIX and A1 in self.sig_c and A2 in self.sig_c:
+            return A2 in self.A2L.get(A1, {}).get('', ())
         if A2 in self.sig_c or A1 in self.sig_c:
             if A1 in self.A2L and '' in self.A2L[A1] and A2 in self.A2L[A1]['']:
                 return True
@@ -211,6 +220,13 @@ class cluster:
         elif k not in self.A2L and not r_res:
             return "owl:Thing"
         elif k in history:
+            # FIX(cycleleaf): a cycle cuts off role expansion, but its named signature
+            # superclasses are still a finite, provable description of the filler.
+            if "cycleleaf" in FIX:
+                names = sorted({f"<{n}>" for g in self.A2L[k].get("", ())
+                                for n in (g if isinstance(g, tuple) else (g,))})
+                if names:
+                    return names[0] if len(names) == 1 else "(and " + " ".join(names) + ")"
             return "owl:Thing"
         else:
             concepts = []
@@ -221,7 +237,10 @@ class cluster:
                     continue
                 if not r_res or r == r_res:
                     if r == '':
-                        concepts += [f'<{B}>' for B in self.A2L[k][r]]
+                        # FIX(tupleiri): members of a tied atomic filler group are names.
+                        for group in self.A2L[k][r]:
+                            names = group if "tupleiri" in FIX and isinstance(group, tuple) else (group,)
+                            concepts.extend(f'<{name}>' for name in names)
                     else:
                         for k_next in self.A2L[k][r]:
                             if not k_res or k_next == k_res:

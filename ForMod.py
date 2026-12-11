@@ -1,3 +1,4 @@
+from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 # from src.preprocessing_terminology import initializing
 # %%
 from halp.directed_hypergraph import DirectedHypergraph
@@ -28,8 +29,52 @@ from src.greedy_OneModule import greedy_search
 from pprint import pp, pprint
 from collections import defaultdict
 import logging
-import psutil
 import threading
+import csv
+import json
+import shutil
+import hashlib
+import traceback
+import builtins
+try:
+    import psutil
+except ImportError:  # FIX: psutil is only used for the memory statistics; make it optional
+    psutil = None
+
+# FIX: per-signature timeout (seconds) was hard-coded to 60; keep 60 as default but allow override via env var.
+FORMOD_TIMEOUT = float(os.environ.get('FORMOD_TIMEOUT', '60'))
+# FIX: the heavy debugging dumps (print/pprint of whole clause sets, graphs, ...) inside the timed region distort
+# the per-query times and produce MBs of stdout; they are now only printed when FORMOD_DEBUG=1 (pure debugging
+# output, nothing parses it). Messages that must always appear use say().
+FORMOD_DEBUG = os.environ.get('FORMOD_DEBUG', '0') not in ('', '0')
+say = builtins.print
+_pprint_orig = pprint
+
+
+def print(*args, **kwargs):
+    if FORMOD_DEBUG:
+        builtins.print(*args, **kwargs)
+
+
+def pprint(*args, **kwargs):
+    if FORMOD_DEBUG:
+        _pprint_orig(*args, **kwargs)
+
+
+STATUS_COLUMNS = ['k', 'status', 'time_extract_s', 'time_cnf_s', 'n_answer_literals',
+                  'n_module_axioms', 'check_ok', 'time_total_s', 'message']
+
+
+class _NoPsutilProcess:
+    class _M:
+        rss = 0
+
+    def memory_info(self):
+        return self._M()
+
+
+def _process():
+    return psutil.Process() if psutil is not None else _NoPsutilProcess()
 
 # fix random seed
 random.seed(42)
@@ -43,7 +88,7 @@ class MemoryMonitor:
         self.current_memory = 0
         self.monitoring = False
         self.thread = None
-        self.process = psutil.Process()
+        self.process = _process()
     
     def _monitor(self):
         """Background thread function to continuously monitor memory."""
@@ -126,8 +171,12 @@ class dominant_ini(trace_inference):
         self.path = path
         self.ontology = None
         self.current_file = None
-        self.sig_path = path + sig_path
-        self.query_path = path + "query_" + sig_path
+        # FIX: optional separate run directory (env FORMOD_RUN_DIR): signatures are read from <run_dir>/sig and
+        # everything a query run writes (query_sig/, filter_*, status/record files) goes to <run_dir>, so that
+        # several jobs can share ONE read-only --init cache in workspace/<ont>/. Default: the workspace itself.
+        self.run_dir = _run_dir(path)
+        self.sig_path = self.run_dir + sig_path
+        self.query_path = self.run_dir + "query_" + sig_path
         
         # Store initialize flag for later use
         self.initialize_mode = initialize
@@ -218,7 +267,7 @@ class dominant_ini(trace_inference):
         print("Loading data for computing module...")
         start_time = time.time()
         # Track memory before initialization
-        process = psutil.Process()
+        process = _process()
         mem_before = process.memory_info().rss / 1024 / 1024  # MB
         
         self.ontology = Ontology(self.name_ontology + '.owl', self.path, True, ind_form=False)
@@ -226,6 +275,8 @@ class dominant_ini(trace_inference):
         # Track memory after ontology loading
         mem_after_ontology = process.memory_info().rss / 1024 / 1024  # MB
         
+        # FIX(absorbed): only primitive left-conjunction GCIs need this index.
+        self.raw_conjunctions = []
         self.initialize_indexed_and_hyper_edges()
         self.initialize_direct_subsumption(start)
         if self.verbose:
@@ -246,7 +297,10 @@ class dominant_ini(trace_inference):
                 if self.verbose:
                     self.logger.warning(f'relations not in ont_H: {n}')
 
-        if self.el_plus_mode:
+        # FIX: FORMOD_NO_TERM_OPT=1 switches the terminology-only optimisation off (every concept is treated
+        # as a non-terminology concept, exactly as the EL+ mode already does). Needed for completeness on
+        # inputs that are not acyclic terminologies.
+        if self.el_plus_mode or os.environ.get('FORMOD_NO_TERM_OPT', '0') == '1':
             # Do not apply the optimizations based on terminology concepts for EL+ mode
             self.H.concept_non_terminology = {n for n in self.concept_appear_count}
         else:
@@ -402,6 +456,8 @@ class dominant_ini(trace_inference):
                 else:
                     assert axiom[1] == 'i'
                     if not type_normal:  # (implies (and...) ...)
+                        if "absorbed" in FIX:  # FIX(absorbed): keep original conjunction and head.
+                            self.raw_conjunctions.append((first, rest[0]))
                         self.H.add_edge(set(first), {rest[0]}, {"h": ind_a})
                         concept_left = rest[0]
                         id_H = self.H.get_hyperedge_id(set(first), {rest[0]})
@@ -419,8 +475,10 @@ class dominant_ini(trace_inference):
             path = f'{self.sig_path}_{type}/{file}'
         with open(path, 'r') as f:
             data = f.readlines()
-            self.sig_c = frozenset(data[0][:-1].split(' '))
-            self.sig_r = frozenset(data[1][:-1].split(' '))
+            # FIX: robust parsing. The old data[i][:-1].split(' ') produced an empty-string symbol for a
+            # trailing blank or an empty role line, and ate the last character if the final newline was missing.
+            self.sig_c = frozenset(data[0].split()) if len(data) > 0 else frozenset()
+            self.sig_r = frozenset(data[1].split()) if len(data) > 1 else frozenset()
             if self.verbose:
                 self.logger.info(f'#########signature loaded!, num_concept:{len(self.sig_c)}, num_role:{len(self.sig_r)}')
         
@@ -470,14 +528,36 @@ class dominant_ini(trace_inference):
                             self.subsumptions_direct[f_id] = {l_id}
 
             self.subsumptions = unfold(self.subsumptions_direct)
-            with open(self.path + 'data_preprocess/subsumption_terminology.owl', 'wb') as f:
-                pickle.dump(self.subsumptions, f)
+            if self.initialize_mode:  # FIX: this (never re-read) pickle was rewritten at every launch; only with --init now
+                with open(self.path + 'data_preprocess/subsumption_terminology.owl', 'wb') as f:
+                    pickle.dump(self.subsumptions, f)
         else:
             with open(self.path + 'data_preprocess/subsumption_terminology.owl', 'rb') as f:
                 self.subsumptions = pickle.load(f)
 
+        # FIX(eqtax): optional in-memory expansion; keep the stored legacy pickle compatible.
+        if "eqtax" in FIX:
+            from src.eqtax import expanded_named_taxonomy
+            self.subsumptions = expanded_named_taxonomy(
+                self.path + 'data_preprocess/subsumption_direct_terminology.owl', self.concepts2id)
         self.H.subsumptions = self.subsumptions
         self.G.subsumptions = self.subsumptions
+        # FIX(absorbed): if one conjunct entails every other conjunct, this GCI
+        # supplies a named start for an existing G role edge. The tracer must still
+        # prove the named pair. Leave the strict taxonomy and proper H roots alone.
+        if self.raw_conjunctions:
+            extra = defaultdict(set)
+            for body, head in self.raw_conjunctions:
+                if not self.G.has_node(head) or not self.G.get_forward_star(head):
+                    continue
+                for name in body:
+                    if name != head and all(str(self.concepts2id[name]) in self.M[str(self.concepts2id[b])]
+                                            for b in body):
+                        extra[name].add(head)
+            if extra:
+                self.G.subsumptions = dict(self.subsumptions)
+                for name, supers in extra.items():
+                    self.G.subsumptions[name] = supers.union(self.subsumptions.get(name, ()))
         if self.verbose:
             self.logger.info(f'Subsumption computation time: {time.time() - s_t}')
 
@@ -653,7 +733,9 @@ class dominant_ini(trace_inference):
             self.logger.info(f"Computed {len(self.el_plus_paths_G)} paths in G, {len(self.el_plus_paths_H)} aggregated paths with H")
         
         # Save EL+ data in initialize mode
-        if not os.path.exists(el_plus_data_dir):
+        if not self.initialize_mode:
+            el_plus_data_path = os.devnull  # FIX: do not rewrite the cache on query runs (read-only sharing)
+        elif not os.path.exists(el_plus_data_dir):
             os.makedirs(el_plus_data_dir)
         
         el_plus_data = {
@@ -911,7 +993,8 @@ class dominant_ini(trace_inference):
             if len(chain_tuple) == 2:
                 role_axiom_str = f"SubObjectPropertyOf(<{chain_tuple[0]}> <{chain_tuple[1]}>)"
             else:
-                role_axiom_str = f"SubObjectPropertyOf(ObjectPropertyChain(<{"> <".join(chain_tuple[:-1])}>) <{chain_tuple[-1]}>)"
+                _chain_roles = "> <".join(chain_tuple[:-1])  # FIX: nested same-type quotes in an f-string need Python >= 3.12
+                role_axiom_str = f"SubObjectPropertyOf(ObjectPropertyChain(<{_chain_roles}>) <{chain_tuple[-1]}>)"
             owl_str += role_axiom_str + "\n"
             self.owl2ind[" ".join(chain_tuple)].append(str(self.a_ind))
             inferred_role_chain_in_sig_r[str(self.a_ind)] = chain_tuple
@@ -919,6 +1002,10 @@ class dominant_ini(trace_inference):
 
         # C \sqsubseteq B, B in signature
         m2C = {}
+        # FIX(joinid): the expression name identifies syntax, the pair identifies its proof.
+        proof_for = {}
+        # FIX(goalpairs): requests belong to this query only.
+        self.atomic_requests = set()
         C_defined = {}
         ind2CD = {}
         print("===============subH_id===============")
@@ -946,6 +1033,8 @@ class dominant_ini(trace_inference):
             else:
                 print("not in signature!", C, head)
                 assert head in self.middle_nodes
+                if "joinid" in FIX:
+                    proof_for[head, C_defined[C]] = s_h_id
                 if head in m2C:
                     m2C[head].add(C_defined[C])
                 else:
@@ -995,7 +1084,7 @@ class dominant_ini(trace_inference):
                                                     owl_str += trans_back(f'(equivalent <{new_Con}> {place_holder.replace("X", f"<{N_C}>")})\n')
                                                     owl_str += trans_back(f'(implies <{new_Con}> <{D_defined[D]}>)\n')
                                                     self.owl2ind[f'{new_Con} {D_defined[D]}'].append(str(self.a_ind))
-                                                    ind2CD[str(self.a_ind)] = (n, N_C.split("_")[1], (r, n_next))
+                                                    ind2CD[str(self.a_ind)] = (n, proof_for[n, N_C] if "joinid" in FIX else N_C.split("_")[1], (r, n_next))
                                                     self.a_ind += 1
                                         continue
                                 
@@ -1010,7 +1099,7 @@ class dominant_ini(trace_inference):
                                         for N_C in m2C[n]:
                                             owl_str += trans_back(f'(implies <{N_C}> <{D_defined[D]}>)\n')
                                             self.owl2ind[f'{N_C} {D_defined[D]}'].append(str(self.a_ind))
-                                            ind2CD[str(self.a_ind)] = (n, N_C.split("_")[1], (r, n_next))
+                                            ind2CD[str(self.a_ind)] = (n, proof_for[n, N_C] if "joinid" in FIX else N_C.split("_")[1], (r, n_next))
                                             self.a_ind += 1
 
         print("==============ind2CD===========")
@@ -1018,19 +1107,33 @@ class dominant_ini(trace_inference):
         pprint(ind2CD)
         print("===============================")
         
-        path_owl = self.path + 'filter_redundancy.owl'
+        path_owl = self.run_dir + 'filter_redundancy.owl'
         with open(path_owl, 'w') as f:
             f.write(f"Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\nOntology(\n{owl_str})\n")
             # f.write("Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\nOntology(\n{}\n)\n".format('\n'.join(self.owl2ind.keys())))
 
-        path_sub = self.path + 'filter_subsumption.txt'
+        path_sub = self.run_dir + 'filter_subsumption.txt'
         with open(path_sub, 'w') as f:
             f.write('\n'.join([k for k in self.owl2ind.keys() if len(k.split(" "))==2]) + '\n')
 
         # compute dominance
-        path_result = self.path + 'filter_result.txt'
-        command = f"java -jar pakages/numjust/numOfJust.jar {path_owl} {path_sub} {path_result} | grep '^[0-9]*$' | tail -n 1"
+        path_result = self.run_dir + 'filter_result.txt'
+        # FIX: filter_result.txt is shared by all signatures; remove it first so that a failed java call raises
+        # (-> status 'error') instead of silently reusing the previous signature's result.
+        if os.path.exists(path_result):
+            os.remove(path_result)
+        # FIX: optional JVM options for the helper JVM (env FORMOD_NUMJUST_JAVA_OPTS, e.g. -Xmx2g); default: none, as before.
+        java_numjust = f"java {os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', '')} -jar pakages/numjust/numOfJust.jar {path_owl} {path_sub} {path_result}"
+        command = f"{java_numjust} | grep '^[0-9]*$' | tail -n 1 > /dev/null"
         os.system(command)
+        # FIX: the helper JVM occasionally fails to start on a loaded node; retry up to 2 times, showing the full
+        # java output, before giving up (-> FileNotFoundError below -> status 'error' for this signature).
+        for attempt in (1, 2):
+            if os.path.exists(path_result):
+                break
+            say(f'WARNING: numOfJust wrote no {path_result}; retry {attempt} with full output', flush=True)
+            time.sleep(attempt)
+            os.system(f"{java_numjust} 2>&1 | tail -n 30")
         # onto = ol.get_ontology(path_owl).load()
         # print(list(onto.classes()))
 
@@ -1177,6 +1280,8 @@ class dominant_ini(trace_inference):
                     print(f'edge {node} corresponding to subsumption {A}->{B} is already in the clauses !')
 
                 self.clauses[node] = {id_subsumption}
+                if "goalpairs" in FIX:  # FIX(goalpairs): request each surviving atomic premise.
+                    self.atomic_requests.add((A, B))
             
             if node in inferred_role_chain_in_sig_r:
                 chain_tuple = inferred_role_chain_in_sig_r[node]
@@ -1314,6 +1419,15 @@ class dominant_ini(trace_inference):
                                     str(self.concepts2id[A]) + "\t" + str(self.concepts2id[tail]))
                                 set_pre_B.add(id_subsumption)
 
+                    # FIX(cycleleaf): prove every atomic conjunct exposed at a hidden
+                    # middle filler or at a cycle cut, with the same b as in the G edge.
+                    if "cycleleaf" in FIX and b not in self.sig_c and (
+                            b in self.middle_nodes or self.rules2id.get(("l", b)) in id_history):
+                        for group in self.G.cluster.A2L.get(b, {}).get("", ()):
+                            for name in (group if isinstance(group, tuple) else (group,)):
+                                subsumption_paris.add((b, name))
+                                set_pre_B.add(self.setid_rules2id(
+                                    str(self.concepts2id[b]) + "\t" + str(self.concepts2id[name])))
                     if b in self.G.cluster.A2L and b not in self.sig_c | self.middle_nodes:
                         if ('l', b) in self.rules2id:
                             f_appeared = True
@@ -1367,8 +1481,13 @@ class dominant_ini(trace_inference):
             self.clauses['1'].add('2')
 
         # traverse all hyperedge and r-edge
+        seen = set()
         while not Q.empty():
             current_e_id = Q.get()
+            if "cnfseen" in FIX:  # FIX(cnfseen): emit each H inference family once.
+                if current_e_id in seen:
+                    continue
+                seen.add(current_e_id)
             current_e_new_id = self.setid_rules2id(current_e_id)
 
             if current_e_id in self.H.subgraph_sig.subH_id_inferences:
@@ -1668,6 +1787,8 @@ class dominant_ini(trace_inference):
         print('num of subsumption pairs: ', len(subsumption_paris))
 
         # trace cnf formula for subsumptions
+        # FIX(goalpairs): include atomic filter goals even without a G or H proof request.
+        subsumption_paris.update(self.atomic_requests)
         result, s_a_pre, goal_id = self.trace_inference_rules(subsumption_paris)
         print('result: ', result)
         print('goal_id: ', goal_id)
@@ -1748,14 +1869,50 @@ class dominant_ini(trace_inference):
         self.check_dic = {}
         self.check_history = []
         self.flag_loop = False
-        if not self.check(self.clauses, self.answer_literals, '1'):
-            #raise ValueError("CNF formula is incorrect")
-            pass
+        # FIX: keep the result of the self-check (reported as check_ok in formod_status.csv); it was discarded.
+        # FIX(horncheck): status reports the same OR-of-AND semantics as encoding.cnf.
+        if "horncheck" in FIX:
+            self.check_ok = self.horn_reachable(self.clauses, self.answer_literals, '1')
+        else:
+            self.check_ok = bool(self.check(self.clauses, self.answer_literals, '1'))
 
         # write cnf formula in file
         self.write_cnf(k)
 
         return
+
+    # FIX(horncheck): compute the least Horn model. Alternative bodies are OR,
+    # the members of one body are AND, and cycles need a grounded entry.
+    @staticmethod
+    def horn_reachable(clauses, assumptions, goal):
+        from collections import deque
+        known = set(map(str, assumptions))
+        pending = deque(known)
+        uses = defaultdict(list)
+        counts = []
+        heads = []
+        for head, alternatives in clauses.items():
+            head = str(head)
+            bodies = [alternatives] if isinstance(alternatives, set) or not alternatives else alternatives
+            for body in bodies:
+                if not body:
+                    if head not in known:
+                        known.add(head)
+                        pending.append(head)
+                    continue
+                inputs = set(map(str, body))
+                index = len(heads)
+                counts.append(len(inputs))
+                heads.append(head)
+                for term in inputs:
+                    uses[term].append(index)
+        while pending and goal not in known:
+            for index in uses.get(pending.popleft(), ()):
+                counts[index] -= 1
+                if counts[index] == 0 and heads[index] not in known:
+                    known.add(heads[index])
+                    pending.append(heads[index])
+        return goal in known
 
     def check(self, result, s_a, k):
         if k in self.check_history:
@@ -1830,6 +1987,7 @@ class dominant_ini(trace_inference):
         
         # Track role axioms count for EL+ mode
         self.num_role_axioms_in_module = 0
+        self.n_module_axioms = 0
         
         with open(f'{query_file}/approximate_module.txt', 'w') as f_o:
             # f_o.write(f"Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\nOntology(\n")
@@ -1842,6 +2000,7 @@ class dominant_ini(trace_inference):
                 if ind_a in self.rules2id and str(self.rules2id[ind_a]) in self.answer_literals:
                     line = str(self.rules2id[ind_a]) + ": "+ trans_back(axiom) 
                     f_o.write(line+ "\n")
+                    self.n_module_axioms += 1  # FIX: count the axioms actually written (formod_status.csv)
                     print(line)
                     
                     # Count role axioms (RI or RC)
@@ -1880,10 +2039,10 @@ class dominant_ini(trace_inference):
         self.middle_nodes = nodes_left
         return
 
-    @func_set_timeout(60)
+    @func_set_timeout(FORMOD_TIMEOUT)  # FIX: was a hard-coded 60; default still 60 s, see FORMOD_TIMEOUT
     def main(self, k, type=''):
         # Track memory before processing signature
-        process = psutil.Process()
+        process = _process()
         mem_before_sig = process.memory_info().rss / 1024 / 1024  # MB
         
         # Start peak memory monitoring
@@ -1904,7 +2063,10 @@ class dominant_ini(trace_inference):
         if self.verbose:
             self.logger.info(f"middle_nodes (before enumerate hyper-path on H): {self.middle_nodes}")
         self.H.enumerate_hyper_paths(self.sig_c | self.middle_nodes)
-        # self.H.enumerate_hyper_paths(self.sig_c, False)
+        # FIX(terminal): keep ordinary middle-node roots. Only close signature-bodied
+        # H edges with an eligible, recorded atomic continuation to a signature name.
+        if "terminal" in FIX or "nestedterminal" in FIX:  # FIX(nestedterminal): isolated review.
+            self.H.join_terminals(self.middle_nodes)
         self.record_subH()
 
         # extract cluster
@@ -1958,57 +2120,190 @@ class dominant_ini(trace_inference):
         return time_clusterandhyper_path, time_cnf
 
 
-def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, verbose=True):
+def _sig_ids(sig_path, start=None, end=None):
+    # FIX: the old loop was range(len(os.listdir(sig_path))): any stray file (.DS_Store, editor backups) changed
+    # the count. Signature files are now selected BY NAME: purely numeric file names, optionally restricted to
+    # start <= k < end.
+    ids = sorted(int(f) for f in os.listdir(sig_path)
+                 if f.isdigit() and os.path.isfile(os.path.join(sig_path, f)))
+    if start is not None:
+        ids = [k for k in ids if k >= start]
+    if end is not None:
+        ids = [k for k in ids if k < end]
+    return ids
+
+
+def _wait_for_worker_threads(max_wait=300):
+    # FIX: func_timeout only *asks* its worker thread to stop; if that thread is blocked in os.system (the
+    # numOfJust JVM) it keeps running on the shared object `m` and the shared filter_* files while the next
+    # signature starts. Wait until the timed-out worker is really gone before continuing.
+    deadline = time.time() + max_wait
+    for t in threading.enumerate():
+        if t is threading.current_thread() or t is threading.main_thread():
+            continue
+        if type(t).__name__ != 'StoppableThread':
+            continue
+        t.join(max(0.0, deadline - time.time()))
+        if t.is_alive():
+            say(f'WARNING: timed-out worker thread {t.name} still alive after {max_wait}s')
+            return False
+    return True
+
+
+def _run_dir(path):
+    d = os.environ.get('FORMOD_RUN_DIR', '') or path
+    return d if d.endswith('/') else d + '/'
+
+
+def _preprocess_meta_path(path):
+    return f'{path}data/formod_preprocess_meta.json'
+
+
+def _owl_fingerprint(path, name_ontology, el_plus_mode):
+    h = hashlib.sha1()
+    features = {}
+    # FIX(leftgci): bind only affected caches to the normalizer mode. Use the same
+    # read for the source digest and shape check. Unaffected legacy caches still load.
+    with open(f'{path}{name_ontology}.owl', 'rb') as stream:
+        if not ({"leftgci", "multidef"} & FIX):
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                h.update(block)
+        else:
+            # FIX(multidef): track shared names and shared existential terms in the input.
+            head_to_term, term_to_head = {}, {}
+            for row in stream:
+                h.update(row)
+                if "leftgci" in FIX and row.startswith((b"SubClassOf(Object", b"EquivalentClasses(Object")):
+                    features["leftgci"] = True
+                if "multidef" in FIX and not features.get("multidef") and row.startswith(b"EquivalentClasses("):
+                    m = re.fullmatch(rb"EquivalentClasses\((<[^>]+>) (ObjectSomeValuesFrom\(<[^>]+> <[^>]+>\))\)\s*", row)
+                    if m:
+                        name, term = m.groups()
+                        if head_to_term.setdefault(name, term) != term or term_to_head.setdefault(term, name) != name:
+                            features["multidef"] = True
+    if "multidef" in FIX and features.get("leftgci"):
+        # FIX(multidef): a left existential rule may share its source with a reverse definition.
+        features["multidef"] = True
+    return {"owl_sha1": h.hexdigest(), "el_plus": bool(el_plus_mode), **features}
+
+
+def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, verbose=True, start=None, end=None):
+    # FIX: the cache written by --init is tied to the .owl file (sha1) and to the mode (--el-plus or not); a run
+    # without --init on a different file/mode used to silently reuse stale data.
+    meta_path = _preprocess_meta_path(path)
+    fingerprint = _owl_fingerprint(path, name_ontology, el_plus_mode)
+    if initialize:
+        if os.path.exists(meta_path):
+            os.remove(meta_path)  # never leave a meta file describing half-rewritten data/
+    else:
+        if not os.path.exists(meta_path):
+            raise SystemExit(f'no preprocessing cache for {path} (missing {meta_path}): run once with --init')
+        with open(meta_path) as f_meta:
+            meta = json.load(f_meta)
+        # FIX(leftgci): compare optional orientation and multidef cache modes both ways.
+        if any(meta.get(key) != fingerprint.get(key) for key in set(fingerprint) | {"leftgci", "multidef"}):
+            raise SystemExit(f'preprocessing cache {meta_path} does not match {name_ontology}.owl / mode '
+                             f'({meta} vs {fingerprint}): rerun with --init')
+    t_pre = time.time()
     m = dominant_ini(name_ontology, path, initialize=initialize, el_plus_mode=el_plus_mode, verbose=verbose)
     m.initialize()
+    say(f'FORMOD preprocessing+loading done in {round(time.time() - t_pre, 2)} s (init: {initialize}, '
+        f'el_plus: {el_plus_mode}, rss_MB: {round(m.memory_init, 1)})', flush=True)
 
-    if not os.path.exists(m.sig_path):
-        m.generate_signature()
-    else:
-        if verbose:
-            m.logger.info(f"signature already exists in {m.sig_path}")
-    
     if initialize:
-        return None, None, None  
-    
-    # input("Preprocessing data loaded. Press any key to start computing modules for all signatures...")
+        with open(meta_path, 'w') as f_meta:
+            json.dump(fingerprint, f_meta)
+        return None, None, None
+
+    # FIX: the latest code generated random signatures when sig/ was missing; that is never wanted here.
+    if not os.path.isdir(m.sig_path):
+        raise SystemExit(f'signature directory {m.sig_path} does not exist')
 
     if not type:
-        m.query_path = path + "query_sig"
+        m.query_path = m.run_dir + "query_sig"
     else:
-        m.query_path = path + "query_sig_small"
+        m.query_path = m.run_dir + "query_sig_small"
+    mkdir(m.query_path)
 
-    len_sig = len(os.listdir(m.sig_path))
-    test_sample = range(len_sig)
+    test_sample = _sig_ids(m.sig_path if not type else f'{m.sig_path}_{type}', start, end)
+    ranged = start is not None or end is not None
+    say(f'signatures to process: {len(test_sample)} (start={start}, end={end}, timeout={FORMOD_TIMEOUT}s)', flush=True)
 
-    s_t = time.time()
+    # FIX: machine-readable per-signature status (one row for EVERY processed signature, also on timeout/error;
+    # the legacy record_time_sig.txt silently had no row for them and is not parseable as CSV).
+    # Whole run (no start/end): file is rewritten. Range run: rows of other k are kept, rows of this run replace
+    # older rows with the same k.
+    path = m.run_dir  # FIX: all per-run outputs below go to the run directory
+    status_path = f'{path}formod_status{type}.csv'
+    old_rows = []
+    if ranged and os.path.exists(status_path):
+        with open(status_path, newline='') as f_old:
+            old_rows = [r for r in csv.DictReader(f_old)
+                        if r.get('k', '').isdigit() and int(r['k']) not in set(test_sample)]
+    f_status = open(status_path, 'w', newline='')
+    w_status = csv.DictWriter(f_status, fieldnames=STATUS_COLUMNS, extrasaction='ignore')
+    w_status.writeheader()
+    for r in old_rows:
+        w_status.writerow(r)
+    f_status.flush()
+
+    def write_status(**row):
+        w_status.writerow({c: row.get(c, '') for c in STATUS_COLUMNS})
+        f_status.flush()
+
+    s_t_all = time.time()
     time_out_list = []
-    f_record = open(f'{path}/record_time_sig{type}.txt', 'w')
-    
-    # Write header with memory and statistics information
-    header = 'k, time_of_cluster_and_hyper_path, time_of_cnf, time_greedy, answer_literals, greedy_one_module_size, contain_loop, garantee_minimal, loop_h_id, loop_pairs, G_loop_nodes, memory_init_MB, memory_sig_increase_MB, memory_sig_peak_MB'
-    if el_plus_mode:
-        header += ',num_infered_chains, num_role_axioms_in_module'
-    header += '\n'
-    f_record.write(header)
-    
-    # Write initialization statistics
-    init_stats = f'# Initialization: memory={m.memory_init:.2f} MB'
-    if el_plus_mode:
-        init_stats += f', chains={m.num_chains_init}, paths_G_init={m.num_paths_G_init}, paths_H_init={m.num_paths_H_init}'
-        init_stats += f', paths_G_added={m.num_paths_G_added}, paths_H_added={m.num_paths_H_added}'
-    init_stats += '\n'
-    f_record.write(init_stats)
+    record_path = f'{path}/record_time_sig{type}.txt'
+    new_record = not (ranged and os.path.exists(record_path))
+    f_record = open(record_path, 'w' if new_record else 'a')  # legacy file; appended to on range runs
+    if new_record:
+        # Write header with memory and statistics information
+        header = 'k, time_of_cluster_and_hyper_path, time_of_cnf, time_greedy, answer_literals, greedy_one_module_size, contain_loop, garantee_minimal, loop_h_id, loop_pairs, G_loop_nodes, memory_init_MB, memory_sig_increase_MB, memory_sig_peak_MB'
+        if el_plus_mode:
+            header += ',num_infered_chains, num_role_axioms_in_module'
+        header += '\n'
+        f_record.write(header)
+
+        # Write initialization statistics
+        init_stats = f'# Initialization: memory={m.memory_init:.2f} MB'
+        if el_plus_mode:
+            init_stats += f', chains={m.num_chains_init}, paths_G_init={m.num_paths_G_init}, paths_H_init={m.num_paths_H_init}'
+            init_stats += f', paths_G_added={m.num_paths_G_added}, paths_H_added={m.num_paths_H_added}'
+        init_stats += '\n'
+        f_record.write(init_stats)
     for k in test_sample:
-        # if int(k)!=79: #debug
-        #     continue
-        if verbose:
-            m.logger.info(f'___________signature: {k}')
+        say(f'___________signature: {k}', flush=True)
+        # FIX: never leave a stale or half-written query_sig/<k> behind (older run, timeout during write_cnf).
+        shutil.rmtree(f'{m.query_path}/{k}', ignore_errors=True)
+        s_t_k = time.time()
         try:
             t_ch, t_cnf = m.main(str(k), type)
         except FunctionTimedOut:
+            # FIX: a timeout used to drop the signature without any trace; record it.
             time_out_list.append(k)
+            _wait_for_worker_threads()
+            shutil.rmtree(f'{m.query_path}/{k}', ignore_errors=True)
+            write_status(k=k, status='timeout', time_total_s=round(time.time() - s_t_k, 5),
+                         message=f'timeout after {FORMOD_TIMEOUT}s')
+            say(f'signature {k}: TIMEOUT', flush=True)
             continue
+        except Exception as e:  # FIX: one bad signature used to abort the whole run; record it and continue.
+            traceback.print_exc()
+            _wait_for_worker_threads()
+            shutil.rmtree(f'{m.query_path}/{k}', ignore_errors=True)
+            msg = f'{e.__class__.__name__}: {e}'.replace('\n', ' ').replace('\r', ' ')[:300]
+            write_status(k=k, status='error', time_total_s=round(time.time() - s_t_k, 5), message=msg)
+            say(f'signature {k}: ERROR {msg}', flush=True)
+            continue
+        # FIX: signature symbols that are not declared in the ontology were silently ignored (typically an IRI
+        # mismatch between the signature generator and the .owl file); report them, status stays 'ok'.
+        unknown_c = len([c for c in m.sig_c if c not in m.ontology.concepts])
+        unknown_r = len([r for r in m.sig_r if r not in m.ontology.relations and not r.startswith(('-', '+'))])
+        msg = f'warning: {unknown_c} concept(s) and {unknown_r} role(s) of the signature are not declared in the ontology' \
+            if unknown_c or unknown_r else ''
+        write_status(k=k, status='ok', time_extract_s=round(t_ch, 5), time_cnf_s=round(t_cnf, 5),
+                     n_answer_literals=len(m.answer_literals), n_module_axioms=m.n_module_axioms,
+                     check_ok=m.check_ok, time_total_s=round(time.time() - s_t_k, 5), message=msg)
         # contain loops
         if m.H.subgraph_sig.loop_h_id or m.G.cluster.loops_pairs or m.G_loop_nodes:
             f_loop = True
@@ -2021,57 +2316,81 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
         else:
             f_minimal = False
 
-        s_t = time.perf_counter()  # More accurate timing
-        OneM = greedy_search(m.clauses, m.answer_literals)
-        module1 = OneM.search('1')
-        time_greedy = time.perf_counter() - s_t
+        # FIX: the greedy one-module search is only a legacy statistic; it must not abort the run.
+        s_t_g = time.perf_counter()
+        try:
+            OneM = greedy_search(m.clauses, m.answer_literals)
+            len_module1 = len(OneM.search('1'))
+        except Exception as e:
+            say(f'greedy search failed for signature {k}: {e.__class__.__name__}: {e}')
+            len_module1 = 'NA'
+        time_greedy = time.perf_counter() - s_t_g
 
         # record time and only preserve 5 digits
-        record_line = f'{k}, {round(t_ch, 5)}, {round(t_cnf, 5)}, {time_greedy}, {len(m.answer_literals)}, {len(module1)}, '
+        record_line = f'{k}, {round(t_ch, 5)}, {round(t_cnf, 5)}, {time_greedy}, {len(m.answer_literals)}, {len_module1}, '
         record_line += f'{f_loop}, {f_minimal}, {m.H.subgraph_sig.loop_h_id, m.G.cluster.loops_pairs}, {m.G_loop_nodes}'
-        
+
         # Add memory (always recorded)
         mem_sig_data = m.memory_per_signature.get(str(k), {'increase': 0, 'peak': 0})
-        if isinstance(mem_sig_data, dict):
-            mem_increase = mem_sig_data.get('increase', 0)
-            mem_peak = mem_sig_data.get('peak', 0)
-        else:
-            # Backward compatibility: if it's a single number, treat as increase
-            mem_increase = mem_sig_data
-            mem_peak = 0
+        mem_increase = mem_sig_data.get('increase', 0)
+        mem_peak = mem_sig_data.get('peak', 0)
         record_line += f', {m.memory_init:.2f}, {mem_increase:.2f}, {mem_peak:.2f}'
-        
+
         # Add EL+ statistics if in EL+ mode
         if el_plus_mode:
             num_infered = m.num_infered_chains_per_signature.get(str(k), 0)
             num_role_axioms = getattr(m, 'num_role_axioms_in_module', 0)
             record_line += f', {num_infered}, {num_role_axioms}'
-        
+
         record_line += '\n'
         f_record.write(record_line)
         f_record.flush()
-    
-    if verbose:
-        m.logger.info(f'Time out list: {time_out_list}')
+
+    say(f'timed out: {time_out_list}')
     f_record.close()
+    f_status.close()
 
+    # leave the status file sorted by k (rows were appended in processing order after the kept older rows)
+    with open(status_path, newline='') as f_s:
+        all_rows = sorted(csv.DictReader(f_s), key=lambda r: int(r['k']))
+    with open(status_path, 'w', newline='') as f_s:
+        w_sorted = csv.DictWriter(f_s, fieldnames=STATUS_COLUMNS, extrasaction='ignore')
+        w_sorted.writeheader()
+        w_sorted.writerows(all_rows)
+
+    # legacy list of the signatures that produced a module: derived from the status file (also correct after
+    # range runs; excludes errors as well as timeouts)
     with open(f'{path}/non_time_out_sig{type}.txt', 'w') as f_o:
-        for k in test_sample:
-            if k not in time_out_list:
-                f_o.write(f'{k}\n')
+        for r in all_rows:
+            if r['status'] == 'ok':
+                f_o.write(f"{r['k']}\n")
 
-    return time_out_list, time.time() - s_t, m
+    return time_out_list, time.time() - s_t_all, m
 
 
 if __name__ == "__main__":
     s_t = time.time()
-    from sys import argv
+    import sys
 
-    path = f'workspace/{argv[1]}/'
-    name_ontology = argv[1]
-    initialize = '--init' in argv
-    el_plus_mode = '--el-plus' in argv
-    verbose = False
-    
-    time_out_list, all_time, m = test(path, name_ontology, initialize=initialize, type='', el_plus_mode=el_plus_mode, verbose=verbose)
-    print('all done in', time.time() - s_t)
+    # FIX: the extracted module depends on Python's set iteration order, i.e. on the per-process random string
+    # hash seed. Pin the hash seed (default 0, override by exporting PYTHONHASHSEED) so that runs are reproducible.
+    if os.environ.get('PYTHONHASHSEED') is None:
+        os.environ['PYTHONHASHSEED'] = '0'
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+    # usage: python ForMod.py <ont> [start end] [--init] [--el-plus]
+    # FIX: optional start/end (process only workspace/<ont>/sig/<k> with start <= k < end).
+    flags = [a for a in sys.argv[1:] if a.startswith('--')]
+    pos = [a for a in sys.argv[1:] if not a.startswith('--')]
+    if len(pos) not in (1, 3) or any(a not in ('--init', '--el-plus', '--verbose') for a in flags):
+        raise SystemExit('usage: python ForMod.py <ontology> [start end] [--init] [--el-plus] [--verbose]')
+    path = f'workspace/{pos[0]}/'
+    name_ontology = pos[0]
+    start, end = (int(pos[1]), int(pos[2])) if len(pos) == 3 else (None, None)
+    initialize = '--init' in flags
+    el_plus_mode = '--el-plus' in flags
+    verbose = '--verbose' in flags
+
+    time_out_list, all_time, m = test(path, name_ontology, initialize=initialize, type='', el_plus_mode=el_plus_mode,
+                                      verbose=verbose, start=start, end=end)
+    say('all done in', time.time() - s_t)
