@@ -15,16 +15,16 @@ Run all commands from the repository root.
 # once per ontology: copy it to workspace/<name>/, check it and build the cache
 python run.py init path/to/ontology.owl            # add --el-plus for role chains, --preprocess if needed (see Input)
 
-# then, for one signature file or for every file in a folder
-python run.py path/to/signature.txt
-python run.py path/to/signatures/
+# then, with the same ontology file, for one signature file or for every file in a folder
+python run.py path/to/ontology.owl path/to/signature.txt
+python run.py path/to/ontology.owl path/to/signatures/
 ```
 
-`init` names the ontology after its file (`--name <name>` sets another name; with `--preprocess` the name gets `_pre`). A run takes the files directly in the folder (not in subfolders) and uses the ontology of the last successful `init`; `--ontology <name>` selects another initialised one, `--out <dir>` sets the output folder (default `workspace/<name>/results/<signature or folder>_<time>/`). Example with the bundled ontology:
+`init` names the ontology after its file (`--name <name>` sets another name, e.g. for two files with the same name; give it to the runs as well; with `--preprocess` the cache is kept under `<name>_pre`). A run stops if the ontology file differs from the one given to `init`. It takes the files directly in the folder (not in subfolders); `--out <dir>` sets the output folder (default `workspace/<name>/results/<signature or folder>_<time>/`). Example with the bundled ontology:
 
 ```bash
 python run.py init workspace/test/test.owl
-python run.py workspace/test/sig
+python run.py workspace/test/test.owl workspace/test/sig
 ```
 
 ## Output
@@ -45,7 +45,6 @@ For each signature file `<s>` the output folder contains `<s>/module.owl`, the m
 Environment variables:
 - `FORMOD_TIMEOUT`: time limit in seconds per signature, for the module and for the SAT step each (default 60).
 - `FORMOD_ELK_JAVA_OPTS`, `FORMOD_NUMJUST_JAVA_OPTS`, `FORMOD_SAT_JAVA_OPTS`: JVM options, e.g. `-Xmx8g`.
-- `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `none` gives the previous behaviour (without the checks for equivalent names, repeats and tautologies), a comma list only the listed repairs (tags in `src/fix_flags.py`); `all,eqtax` accepts equivalent concept names without preprocessing (merged in the taxonomy).
 - `FORMOD_NO_TERM_OPT=1` switches off the optimisation for acyclic terminologies; `FORMOD_DEBUG=1` prints debugging output; `FORMOD_KEEP=1` keeps the intermediate files of a run (`.formod/` in the output folder, with the Horn clauses `encoding.*` per signature).
 
 `init` must be repeated when the ontology file changes or ForMod is updated (older caches are rejected). `PYTHONHASHSEED` is pinned to `0` (unless set), so repeated runs give the same modules.

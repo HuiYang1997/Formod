@@ -1,17 +1,19 @@
 """ForMod end to end: ontology + signatures -> modules.
 
     python run.py init <ontology.owl> [--el-plus] [--preprocess] [--name <name>]   (once per ontology)
-    python run.py <signature file or folder> [--ontology <name>] [--out <dir>]
+    python run.py <ontology.owl> <signature file or folder> [--name <name>] [--out <dir>]
 
 `init` copies the ontology to workspace/<name>/ (name: file name without .owl), checks it and builds the cache.
 --preprocess first merges equivalent names and removes repeated axioms and tautologies (preprocess.py).
-A run takes one signature file, or a folder whose files are all signatures, and uses the ontology of the last
-`init` unless --ontology is given. Each signature gets a folder in <out> (default workspace/<name>/results/<run>/):
+A run takes the same ontology file (and --name, if init had one) and one signature file, or a folder whose files
+are all signatures; it stops if the ontology file changed since its init. Each signature gets a folder in <out>
+(default workspace/<name>/results/<run>/):
   module.owl              the module computed by ForMod (a subset of the ontology)
   minimal_modules.txt     pseudo-minimal modules found by the SAT step (smallest first)
 and <out>/summary.csv lists all signatures.
 """
 import csv
+import hashlib
 import json
 import re
 import os
@@ -21,7 +23,6 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LAST = os.path.join(HERE, 'workspace', '.last_init.json')
 SAT_JAR = os.path.join(HERE, 'pakages', 'cnf_to_module', 'cnf_to_module_tool.jar')
 
 
@@ -30,12 +31,22 @@ def formod(name, *args, run_dir=None):
     return subprocess.run([sys.executable, 'ForMod.py', name, *args], cwd=HERE, env=env).returncode
 
 
-def init(owl, el_plus, pre, name=None):
+def ontology_name(owl, name):
     name = name or os.path.splitext(os.path.basename(owl))[0]
-    if os.path.exists(LAST):
-        os.remove(LAST)  # a failed init leaves no ontology selected
     if not re.fullmatch(r'[\w.-]+', name):
         sys.exit(f'ontology name {name!r}: use letters, digits, ".", "-", "_" (or give --name)')
+    return name, os.path.join(HERE, 'workspace', name, 'formod_init.json')
+
+
+def sha1(path):
+    with open(path, 'rb') as f:
+        return hashlib.sha1(f.read()).hexdigest()
+
+
+def init(owl, el_plus, pre, name0=None):
+    name, record = ontology_name(owl, name0)
+    if os.path.exists(record):
+        os.remove(record)  # a failed init leaves the ontology uninitialised
     d = os.path.join(HERE, 'workspace', name)
     target = os.path.join(d, name + '.owl')
     os.makedirs(d, exist_ok=True)
@@ -52,9 +63,9 @@ def init(owl, el_plus, pre, name=None):
     if formod(name, '--init', *(['--el-plus'] if el_plus else [])):
         sys.exit('initialisation failed' + ('' if pre else ' (if the ontology has equivalent names, repeated '
                                                            'axioms or tautologies, rerun with --preprocess)'))
-    with open(LAST, 'w') as f:
-        json.dump({'name': name, 'el_plus': el_plus}, f)
-    print(f'ready: python run.py <signature file or folder>   (ontology {name})')
+    with open(record, 'w') as f:
+        json.dump({'source': os.path.abspath(owl), 'sha1': sha1(owl), 'use': name, 'el_plus': el_plus}, f)
+    print(f'ready: python run.py {owl}{" --name " + name0 if name0 else ""} <signature file or folder>')
 
 
 def signature_mapper(name):  # after --preprocess: signatures name the representative of merged names
@@ -71,15 +82,16 @@ def signature_mapper(name):  # after --preprocess: signatures name the represent
     return lambda text: map_signature(text, rep, local)
 
 
-def run(target, name, out):
-    last = json.load(open(LAST)) if os.path.exists(LAST) else {}
-    name = name or last.get('name')
-    if not name:
-        sys.exit('run `python run.py init <ontology.owl>` first')
-    meta = os.path.join(HERE, 'workspace', name, 'data', 'formod_preprocess_meta.json')
-    if not os.path.exists(meta):
-        sys.exit(f'ontology {name} is not initialised: run `python run.py init` first')
-    el_plus = json.load(open(meta)).get('el_plus', False)
+def run(owl, target, name, out):
+    base, record = ontology_name(owl, name)
+    if not os.path.exists(record):
+        sys.exit(f'{owl} is not initialised as {base!r}: run `python run.py init {owl}` first')
+    with open(record) as f:
+        rec = json.load(f)
+    if rec['sha1'] != sha1(owl):
+        sys.exit(f'{owl} differs from the ontology initialised as {base!r} ({rec["source"]}): run init again, '
+                 f'or give --name for a second ontology with the same file name')
+    name, el_plus = rec['use'], rec['el_plus']
     files = [target] if os.path.isfile(target) else sorted((
         os.path.join(target, f) for f in os.listdir(target) if not f.startswith('.')
         and os.path.isfile(os.path.join(target, f))), key=lambda f: [int(t) if t.isdigit() else t for t in
@@ -174,21 +186,22 @@ if __name__ == '__main__':
         if '=' in a and a.startswith('--'):
             a, v = a.split('=', 1)
             opts[a] = v
-        elif a in ('--ontology', '--out', '--name'):
+        elif a in ('--out', '--name'):
             opts[a] = next(it, None)
         elif a.startswith('--'):
             opts[a] = True
         else:
             args.append(a)
-    for key in ('--ontology', '--out', '--name'):
+    for key in ('--out', '--name'):
         if key in opts and not opts[key]:
             sys.exit(f'{key} needs a value')
-    unknown = set(opts) - {'--ontology', '--out', '--name', '--el-plus', '--preprocess'}
+    allowed = {'--out', '--name'} | ({'--el-plus', '--preprocess'} if args[:1] == ['init'] else set())
+    unknown = set(opts) - allowed
     if unknown:
         sys.exit(f'unknown option(s) {sorted(unknown)}\n' + __doc__)
     if len(args) == 2 and args[0] == 'init':
         init(args[1], '--el-plus' in opts, '--preprocess' in opts, opts.get('--name'))
-    elif len(args) == 1 and os.path.exists(args[0]):
-        run(args[0], opts.get('--ontology'), opts.get('--out'))
+    elif len(args) == 2 and os.path.isfile(args[0]) and os.path.exists(args[1]):
+        run(args[0], args[1], opts.get('--name'), opts.get('--out'))
     else:
         sys.exit(__doc__)
