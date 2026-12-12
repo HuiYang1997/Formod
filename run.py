@@ -2,6 +2,7 @@
 
     python run.py init <ontology.owl> [--el-plus] [--preprocess] [--name <name>]   (once per ontology)
     python run.py <ontology.owl> <signature file or folder> [--name <name>] [--out <dir>]
+    python run.py serve <ontology.owl> [--name <name>]   (keeps the cache loaded; used by the Protégé plugin)
 
 `init` copies the ontology to workspace/<name>/ (name: file name without .owl), checks it and builds the cache.
 --preprocess first merges equivalent names and removes repeated axioms and tautologies (preprocess.py).
@@ -11,6 +12,9 @@ are all signatures; it stops if the ontology file changed since its init. Each s
   module.owl              the module computed by ForMod (a subset of the ontology)
   minimal_modules.txt     pseudo-minimal modules found by the SAT step (smallest first)
 and <out>/summary.csv lists all signatures.
+`serve` loads the cache once and then reads requests from standard input, one JSON object per line
+({"target": <signature file or folder>, "out": <dir or null>}); each is answered like a run, followed by the
+line "\x1eFORMOD-REPLY <exit code>". It ends at the end of its input.
 """
 import csv
 import hashlib
@@ -96,7 +100,7 @@ def signature_mapper(name):  # after --preprocess: signatures name the represent
     return lambda text: map_signature(text, rep, local)
 
 
-def run(owl, target, name, out):
+def run(owl, target, name, out, engine=None):
     base, record = ontology_name(owl, name)
     if not os.path.exists(record):
         sys.exit(f'{owl} is not initialised as {base!r}: run `python run.py init {owl}` first')
@@ -135,7 +139,7 @@ def run(owl, target, name, out):
             text = f.read()
         with open(os.path.join(work, 'sig', str(k)), 'w') as f:
             f.write(mapper(text))
-    if formod(name, *(['--el-plus'] if el_plus else []), run_dir=work):
+    if engine(rec, work) if engine else formod(name, *(['--el-plus'] if el_plus else []), run_dir=work):
         sys.exit(f'ForMod failed (see the messages above); intermediate files in {work}')
 
     with open(os.path.join(HERE, 'workspace', name, name + '.owl'), encoding='utf-8-sig') as f:
@@ -199,6 +203,53 @@ def run(owl, target, name, out):
         sys.exit(1)
 
 
+def serve(owl, name0):
+    base, record = ontology_name(owl, name0)
+    if not os.path.exists(record):
+        sys.exit(f'{owl} is not initialised as {base!r}: run `python run.py init {owl}` first')
+    with open(record) as f:
+        loaded = json.load(f)
+    env = dict(os.environ, PYTHONHASHSEED=os.environ.get('PYTHONHASHSEED', '0'), PYTHONIOENCODING='utf-8')
+    child = subprocess.Popen([sys.executable, 'ForMod.py', loaded['use'], '--serve',
+                              *(['--el-plus'] if loaded['el_plus'] else [])], cwd=HERE, env=env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8',
+                             errors='replace')
+
+    def answer(marker):  # passes ForMod's output on until its marker line; returns the code after the marker
+        for line in child.stdout:
+            if line.startswith(marker):
+                return int(line.split()[-1]) if line.split()[1:] else 0
+            print(line, end='', flush=True)
+        sys.exit('ForMod stopped')
+
+    def engine(rec, work):
+        if rec != loaded:  # init ran again meanwhile: this process holds the old cache
+            sys.exit(f'cache {rec["use"]} changed or missing: run init again')
+        child.stdin.write(work + '\n')
+        child.stdin.flush()
+        return answer('\x1eFORMOD-DONE')
+
+    answer('\x1eFORMOD-READY')
+    print('\x1eFORMOD-READY', flush=True)
+    for line in sys.stdin:
+        try:
+            request = json.loads(line)
+            run(owl, request['target'], name0, request.get('out'), engine)
+            code = 0
+        except SystemExit as e:
+            if e.code not in (None, 0):
+                print(e.code if isinstance(e.code, str) else '', flush=True)
+            code = e.code if isinstance(e.code, int) else 1
+        except Exception as e:  # a bad request must not end the server
+            print(f'{e.__class__.__name__}: {e}', flush=True)
+            code = 1
+        if child.poll() is not None:
+            sys.exit('ForMod stopped')
+        print(f'\x1eFORMOD-REPLY {code}', flush=True)
+    child.stdin.close()
+    child.wait()
+
+
 if __name__ == '__main__':
     args, opts = [], {}
     it = iter(sys.argv[1:])
@@ -221,14 +272,15 @@ if __name__ == '__main__':
     for key in ('--out', '--name'):
         if key in opts and not opts[key]:
             sys.exit(f'{key} needs a value')
-    allowed = {'--name', '--el-plus', '--preprocess'} if args[:1] == ['init'] else {'--name', '--out'}
+    allowed = {'--name', '--el-plus', '--preprocess'} if args[:1] == ['init'] else {'--name'} if args[:1] == [
+        'serve'] else {'--name', '--out'}
     unknown = set(opts) - allowed
     if unknown:
         sys.exit(f'unknown option(s) {sorted(unknown)}\n' + __doc__)
     token = os.environ.pop('FORMOD_PLUGIN_TOKEN', None)
     if token and len(args) == 2:
         # Keep ownership until this process exits, even if the desktop is killed.
-        owl = args[1] if args[0] == 'init' else args[0]
+        owl = args[1] if args[0] in ('init', 'serve') else args[0]
         worker = open(owl + '.worker', 'r+b')
         if os.name == 'nt':
             import msvcrt
@@ -242,6 +294,8 @@ if __name__ == '__main__':
         if not os.path.isfile(args[1]):
             sys.exit(f'no ontology file {args[1]}')
         init(args[1], '--el-plus' in opts, '--preprocess' in opts, opts.get('--name'))
+    elif len(args) == 2 and args[0] == 'serve' and os.path.isfile(args[1]):
+        serve(args[1], opts.get('--name'))
     elif len(args) == 2 and os.path.isfile(args[0]) and os.path.exists(args[1]):
         run(args[0], args[1], opts.get('--name'), opts.get('--out'))
     else:

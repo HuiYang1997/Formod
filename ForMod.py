@@ -2288,7 +2288,8 @@ def _owl_fingerprint(path, name_ontology, el_plus_mode):
     return {"reader_version": 2, "owl_sha1": h.hexdigest(), "el_plus": bool(el_plus_mode), **features}
 
 
-def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, verbose=True, start=None, end=None):
+def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, verbose=True, start=None, end=None,
+         serve=False):
     # FIX: the cache written by --init is tied to the .owl file (sha1) and to the mode (--el-plus or not); a run
     # without --init on a different file/mode used to silently reuse stale data.
     meta_path = _preprocess_meta_path(path)
@@ -2316,6 +2317,30 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
             json.dump(fingerprint, f_meta)
         return None, None, None
 
+    if serve:  # keep the loaded cache; each stdin line names a run directory with sig/ (see run.py serve)
+        requests = os.fdopen(os.dup(0), encoding='utf-8')
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)  # helpers (Java) must not read the requests
+        say(SERVE_READY, flush=True)
+        for line in requests:
+            m.run_dir = os.path.join(line.rstrip('\r\n'), '')
+            m.sig_path = m.run_dir + 'sig'
+            try:
+                code = 0 if _signatures(m, type, el_plus_mode, None, None)[0] is not None else 1
+            except BaseException as e:  # one request must not end the server (Ctrl-C and kill still do)
+                if isinstance(e, KeyboardInterrupt):
+                    raise
+                traceback.print_exc()
+                code = 1
+            say(f'{SERVE_DONE} {code}', flush=True)
+        return None, None, m
+    time_out_list, elapsed = _signatures(m, type, el_plus_mode, start, end)
+    return time_out_list, elapsed, m
+
+
+SERVE_READY, SERVE_DONE = '\x1eFORMOD-READY', '\x1eFORMOD-DONE'
+
+
+def _signatures(m, type, el_plus_mode, start, end):
     # FIX: the latest code generated random signatures when sig/ was missing; that is never wanted here.
     if not os.path.isdir(m.sig_path):
         raise SystemExit(f'signature directory {m.sig_path} does not exist')
@@ -2467,7 +2492,7 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
             if r['status'] == 'ok':
                 f_o.write(f"{r['k']}\n")
 
-    return time_out_list, time.time() - s_t_all, m
+    return time_out_list, time.time() - s_t_all
 
 
 if __name__ == "__main__":
@@ -2486,8 +2511,8 @@ if __name__ == "__main__":
     # FIX: optional start/end (process only workspace/<ont>/sig/<k> with start <= k < end).
     flags = [a for a in sys.argv[1:] if a.startswith('--')]
     pos = [a for a in sys.argv[1:] if not a.startswith('--')]
-    if len(pos) not in (1, 3) or any(a not in ('--init', '--el-plus', '--verbose') for a in flags):
-        raise SystemExit('usage: python ForMod.py <ontology> [start end] [--init] [--el-plus] [--verbose]')
+    if len(pos) not in (1, 3) or any(a not in ('--init', '--el-plus', '--verbose', '--serve') for a in flags):
+        raise SystemExit('usage: python ForMod.py <ontology> [start end] [--init] [--el-plus] [--verbose] [--serve]')
     path = f'workspace/{pos[0]}/'
     name_ontology = pos[0]
     start, end = (int(pos[1]), int(pos[2])) if len(pos) == 3 else (None, None)
@@ -2496,5 +2521,5 @@ if __name__ == "__main__":
     verbose = '--verbose' in flags
 
     time_out_list, all_time, m = test(path, name_ontology, initialize=initialize, type='', el_plus_mode=el_plus_mode,
-                                      verbose=verbose, start=start, end=end)
+                                      verbose=verbose, start=start, end=end, serve='--serve' in flags)
     say('all done in', time.time() - s_t)

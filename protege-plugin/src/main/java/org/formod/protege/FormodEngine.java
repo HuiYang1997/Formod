@@ -36,6 +36,8 @@ public final class FormodEngine {
         public String python = "python3";
         public boolean elPlus, preprocess;
         public double timeoutS = 60;
+        /** Keep the ontology's cache loaded in a ForMod process between queries ({@code run.py serve}). */
+        public boolean keepLoaded = true;
     }
 
     /** One computed module: a title and its axiom lines as ForMod wrote them. */
@@ -62,6 +64,68 @@ public final class FormodEngine {
     }
 
     private static final java.util.Set<Path> ACTIVE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** A {@code run.py serve} process holding one ontology's cache in memory. */
+    private static final class Server {
+        final Process process;
+        final String key, name;
+        final java.io.Writer in;
+        final BufferedReader out;
+        volatile boolean busy;
+        volatile String memory = "";
+
+        Server(Process process, String key, String name) {
+            this.process = process;
+            this.key = key;
+            this.name = name;
+            in = new java.io.OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8);
+            out = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+        }
+
+        void stop() {
+            try {
+                in.close();  // run.py and ForMod.py end at the end of their input
+            } catch (IOException ignored) {
+                // already gone
+            }
+            try {
+                if (!process.waitFor(5, TimeUnit.SECONDS)) {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                }
+            } catch (InterruptedException e) {
+                process.descendants().forEach(ProcessHandle::destroyForcibly);
+                process.destroyForcibly();
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static final Map<String, Server> SERVERS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static {
+        Runtime.getRuntime().addShutdownHook(new Thread(FormodEngine::releaseAll, "formod-release"));
+    }
+
+    /** Ends every ForMod process that keeps a cache loaded; the next query loads its cache again. */
+    public static void releaseAll() {
+        for (String name : new ArrayList<>(SERVERS.keySet())) {
+            release(name);
+        }
+    }
+
+    private static void release(String name) {
+        Server s = SERVERS.remove(name);
+        if (s != null) {
+            s.stop();
+        }
+    }
+
+    /** Caches kept in memory, e.g. "galen7_ab12 (243 MB)"; empty if none. */
+    public static String loaded() {
+        return SERVERS.values().stream().filter(s -> s.process.isAlive())
+                .map(s -> s.name + (s.memory.isEmpty() ? "" : " (" + s.memory + " MB)")).collect(Collectors.joining(", "));
+    }
     private final Settings settings;
     private final Consumer<String> log;
     private final String workerToken = java.util.UUID.randomUUID().toString();
@@ -144,25 +208,16 @@ public final class FormodEngine {
     private Result runLocked(OntologyExport export, String name, Collection<String> concepts, Collection<String> roles,
             Path home, Path staging) throws IOException, InterruptedException {
         Path owl = staging.resolve(name + ".owl");
-        // The JVM lock disappears on a crash, but run.py may still be writing this cache.
-        try (var worker = java.nio.channels.FileChannel.open(staging.resolve(name + ".owl.worker"),
-                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
-                var lock = worker.tryLock(0, 1, false)) {
-            if (lock == null) {
-                throw new IOException("An earlier ForMod worker is still using " + name + ". Try again shortly.");
-            }
-            // Invalidate a delayed launch from a previous JVM before changing the export.
-            worker.truncate(0);
-            if (worker.write(StandardCharsets.US_ASCII.encode(workerToken)) != workerToken.length()) {
-                throw new IOException("Could not register the ForMod worker");
-            }
-        }
         byte[] bytes = export.text.getBytes(StandardCharsets.UTF_8);
-        if (!Files.exists(owl) || !Arrays.equals(Files.readAllBytes(owl), bytes)) {
-            Files.write(owl, bytes);
+        String key = String.join("|", sha1(bytes), settings.python, home.toString(), String.valueOf(settings.elPlus),
+                String.valueOf(settings.preprocess), String.valueOf(settings.timeoutS));
+        Server server = SERVERS.get(name);
+        if (server != null && (!settings.keepLoaded || !server.key.equals(key) || !server.process.isAlive())) {
+            release(name);  // other ontology content or settings (or it ended): it holds an outdated cache
+            server = null;
         }
-        if (!export.skipped.isEmpty()) {
-            log.accept("[plugin] not passed to ForMod (outside EL/EL+): " + export.skipped);
+        if (server == null) {
+            prepare(export, owl, bytes, staging, name);
         }
         Result result = new Result();
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS").format(new Date());
@@ -172,20 +227,22 @@ public final class FormodEngine {
         Files.write(sig, (String.join(" ", concepts) + "\n" + String.join(" ", roles) + "\n").getBytes(StandardCharsets.UTF_8));
         result.outDir = home.resolve("workspace").resolve(name).resolve("results").resolve("protege_" + stamp);
         try {
-            if (!initialised(home, name, sha1(bytes))) {
+            if (server == null && !initialised(home, name, sha1(bytes))) {
                 init(home, owl, name, result);
             }
             List<String> out = new ArrayList<>();
-            int code = python(home, out, "run.py", owl.toString(), sig.toString(), "--name", name, "--out", result.outDir.toString());
+            int code = query(home, owl, name, key, sig, result.outDir, out);
             if (code != 0 && !cancelled && !Files.exists(result.outDir.resolve("summary.csv"))
                     && out.stream().anyMatch(l -> l.contains("run init again") || l.contains("is not initialised")
                             || l.startsWith("preprocessing cache ") && l.endsWith("rerun with --init"))) {
-                init(home, owl, name, result);  // the cache was replaced meanwhile (e.g. by the command line)
+                release(name);  // the cache was replaced meanwhile (e.g. by the command line)
+                prepare(export, owl, bytes, staging, name);
+                init(home, owl, name, result);
                 // ForMod.py may already have populated .formod in the failed output directory.
                 if (Files.exists(result.outDir)) {
                     result.outDir = result.outDir.resolveSibling("protege_" + stamp + "_retry");
                 }
-                code = python(home, out, "run.py", owl.toString(), sig.toString(), "--name", name, "--out", result.outDir.toString());
+                code = query(home, owl, name, key, sig, result.outDir, out);
             }
             if (cancelled) {
                 result.status = "cancelled";
@@ -206,6 +263,115 @@ public final class FormodEngine {
         } finally {
             deleteTree(sigDir);
         }
+    }
+
+    /** Claims the cache for this JVM and writes the export (no ForMod process of ours holds it). */
+    private void prepare(OntologyExport export, Path owl, byte[] bytes, Path staging, String name) throws IOException {
+        // The JVM lock disappears on a crash, but run.py may still be writing this cache.
+        try (var worker = java.nio.channels.FileChannel.open(staging.resolve(name + ".owl.worker"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+                var lock = worker.tryLock(0, 1, false)) {
+            if (lock == null) {
+                throw new IOException("An earlier ForMod worker is still using " + name + ". Try again shortly.");
+            }
+            // Invalidate a delayed launch from a previous JVM before changing the export.
+            worker.truncate(0);
+            if (worker.write(StandardCharsets.US_ASCII.encode(workerToken)) != workerToken.length()) {
+                throw new IOException("Could not register the ForMod worker");
+            }
+        }
+        if (!Files.exists(owl) || !Arrays.equals(Files.readAllBytes(owl), bytes)) {
+            Files.write(owl, bytes);
+        }
+        if (!export.skipped.isEmpty()) {
+            log.accept("[plugin] not passed to ForMod (outside EL/EL+): " + export.skipped);
+        }
+    }
+
+    /** One query: through the kept ForMod process (started if needed), or a separate run.py run. */
+    private int query(Path home, Path owl, String name, String key, Path sig, Path outDir, List<String> out)
+            throws IOException, InterruptedException {
+        if (!settings.keepLoaded) {
+            return python(home, out, "run.py", owl.toString(), sig.toString(), "--name", name, "--out", outDir.toString());
+        }
+        Server server = SERVERS.get(name);
+        if (server == null || !server.process.isAlive()) {
+            server = start(home, owl, name, key, out);
+            if (server == null) {
+                return -1;
+            }
+        }
+        long t0 = System.nanoTime();
+        server.busy = true;
+        process = server.process;
+        try {
+            if (cancelled) {
+                cancel();
+                return -1;
+            }
+            server.in.write("{\"target\": " + json(sig.toString()) + ", \"out\": " + json(outDir.toString()) + "}\n");
+            server.in.flush();
+            for (String l; (l = server.out.readLine()) != null; ) {
+                if (l.startsWith("\u001eFORMOD-REPLY")) {
+                    log.accept(String.format("[plugin] run.py run (cache kept loaded): %.2f s", (System.nanoTime() - t0) / 1e9));
+                    return Integer.parseInt(l.substring(l.lastIndexOf(' ') + 1).trim());
+                }
+                out.add(l);
+                log.accept(l);
+            }
+        } catch (IOException e) {
+            if (!cancelled) {
+                out.add(e.toString());
+            }
+        } finally {
+            server.busy = false;
+            process = null;
+        }
+        SERVERS.remove(name, server);  // it ended (cancelled or failed)
+        server.stop();
+        return -1;
+    }
+
+    /** Starts {@code run.py serve}: loads the cache once; null if cancelled or it failed (output in out). */
+    private Server start(Path home, Path owl, String name, String key, List<String> out) throws IOException {
+        // One loaded cache at a time keeps memory bounded (SNOMED CT needs about 10 GB).
+        for (Server other : new ArrayList<>(SERVERS.values())) {
+            if (!other.busy && !other.name.equals(name)) {
+                release(other.name);
+            }
+        }
+        List<String> cmd = new ArrayList<>(List.of(settings.python, "-u", "run.py", "serve", owl.toString(), "--name", name));
+        log.accept("$ " + String.join(" ", cmd));
+        long t0 = System.nanoTime();
+        Server server = new Server(launch(home, cmd), key, name);
+        process = server.process;
+        try {
+            for (String l; (l = server.out.readLine()) != null; ) {
+                if (l.equals("\u001eFORMOD-READY")) {
+                    SERVERS.put(name, server);
+                    log.accept(String.format("[plugin] cache loaded and kept: %.2f s", (System.nanoTime() - t0) / 1e9));
+                    return server;
+                }
+                Matcher rss = Pattern.compile("rss_MB: ([0-9.]+)").matcher(l);
+                if (rss.find()) {
+                    server.memory = String.valueOf(Math.round(Double.parseDouble(rss.group(1))));
+                }
+                out.add(l);
+                log.accept(l);
+            }
+        } catch (IOException e) {
+            if (!cancelled) {
+                out.add(e.toString());
+            }
+        } finally {
+            process = null;
+        }
+        server.stop();
+        return null;
+    }
+
+    private static String json(String text) {
+        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     private void init(Path home, Path owl, String name, Result result) throws IOException, InterruptedException {
@@ -345,30 +511,8 @@ public final class FormodEngine {
         cmd.addAll(Arrays.asList(args));
         log.accept("$ " + String.join(" ", cmd));
         long t0 = System.nanoTime();
-        if (PROCESS_GROUP) {
-            cmd.add(0, "/usr/bin/setsid");
-        }
-        ProcessBuilder pb = new ProcessBuilder(cmd).directory(home.toFile()).redirectErrorStream(true);
-        pb.environment().put("FORMOD_PLUGIN_TOKEN", workerToken);
-        pb.environment().put("FORMOD_TIMEOUT", String.valueOf(settings.timeoutS));
-        pb.environment().put("PYTHONIOENCODING", "utf-8");
-        pb.environment().put("PYTHONUTF8", "1");  // also use UTF-8 for open() without an encoding
-        Process p = pb.start();
+        Process p = launch(home, cmd);
         process = p;
-        if (!PROCESS_GROUP) {
-            // Remember descendants before their parent exits and leaves them holding stdout.
-            Thread tracker = new Thread(() -> {
-                while (process == p && p.isAlive() && !cancelled) {
-                    p.descendants().forEach(seen::add);
-                    java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
-                }
-            }, "formod-children");
-            tracker.setDaemon(true);
-            tracker.start();
-        }
-        if (cancelled) {
-            cancel();
-        }
         p.getOutputStream().close();
         try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
             for (String l; (l = r.readLine()) != null; ) {
@@ -390,6 +534,36 @@ public final class FormodEngine {
             cancel();
             throw e;
         }
+    }
+
+    /** Starts a Python step (in its own process group where possible) and tracks its children for Cancel. */
+    private Process launch(Path home, List<String> command) throws IOException {
+        List<String> cmd = new ArrayList<>(command);
+        if (PROCESS_GROUP) {
+            cmd.add(0, "/usr/bin/setsid");
+        }
+        ProcessBuilder pb = new ProcessBuilder(cmd).directory(home.toFile()).redirectErrorStream(true);
+        pb.environment().put("FORMOD_PLUGIN_TOKEN", workerToken);
+        pb.environment().put("FORMOD_TIMEOUT", String.valueOf(settings.timeoutS));
+        pb.environment().put("PYTHONIOENCODING", "utf-8");
+        pb.environment().put("PYTHONUTF8", "1");  // also use UTF-8 for open() without an encoding
+        Process p = pb.start();
+        if (!PROCESS_GROUP) {
+            // Remember descendants before their parent exits and leaves them holding stdout.
+            Thread tracker = new Thread(() -> {
+                while (p.isAlive() && !cancelled) {
+                    p.descendants().forEach(seen::add);
+                    java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+                }
+            }, "formod-children");
+            tracker.setDaemon(true);
+            tracker.start();
+        }
+        if (cancelled) {
+            process = p;
+            cancel();
+        }
+        return p;
     }
 
     public boolean isCancelled() {

@@ -66,10 +66,12 @@ public class FormodView extends AbstractOWLViewComponent {
     final DefaultListModel<OWLEntity> concepts = new DefaultListModel<>(), roles = new DefaultListModel<>();
     final JTextField names = new JTextField(), home = new JTextField(), python = new JTextField();
     final JCheckBox elPlus = new JCheckBox("EL+ (role inclusions and chains)"),
-            preprocess = new JCheckBox("Preprocess (merge equivalent names)");
+            preprocess = new JCheckBox("Preprocess (merge equivalent names)"),
+            keep = new JCheckBox("Keep cache loaded (faster repeated queries)");
     final JSpinner timeout = new JSpinner(new SpinnerNumberModel(60, 1, 86400, 10));
     final JButton run = new JButton("Compute modules"), cancel = new JButton("Cancel"),
-            create = new JButton("Create ontology from module"), save = new JButton("Save module as…");
+            create = new JButton("Create ontology from module"), save = new JButton("Save module as…"),
+            release = new JButton("Release cache");
     final JLabel status = new JLabel(" ");
     final DefaultListModel<FormodEngine.Module> modules = new DefaultListModel<>();
     final JList<FormodEngine.Module> moduleList = new JList<>(modules);
@@ -118,6 +120,10 @@ public class FormodView extends AbstractOWLViewComponent {
         options.add(row(elPlus));
         options.add(row(preprocess));
         options.add(row(new JLabel("Time limit per step (s):"), timeout));
+        options.add(row(keep, release));
+        keep.setToolTipText("After the first query, ForMod stays running with this ontology's cache in memory, so "
+                + "later queries skip loading it. One cache is kept at a time.");
+        release.setToolTipText("End the ForMod process that keeps a cache in memory and free its memory");
         options.add(labeled("ForMod folder:", home, button("Browse…", e -> chooseHome())));
         options.add(labeled("Python:", python, null));
         options.add(row(run, cancel));
@@ -171,6 +177,12 @@ public class FormodView extends AbstractOWLViewComponent {
         });
         create.addActionListener(e -> createOntology());
         save.addActionListener(e -> saveModule());
+        keep.addItemListener(e -> {
+            if (!keep.isSelected()) {
+                releaseCache();
+            }
+        });
+        release.addActionListener(e -> releaseCache());
         name(this);
         Preferences p = prefs();
         String env = System.getenv("FORMOD_HOME");
@@ -178,6 +190,7 @@ public class FormodView extends AbstractOWLViewComponent {
         python.setText(p.getString("python", System.getProperty("os.name", "").startsWith("Windows") ? "python" : "python3"));
         timeout.setValue(p.getInt("timeout", 60));
         preprocess.setSelected(p.getBoolean("preprocess", false));
+        keep.setSelected(p.getBoolean("keepLoaded", true));
         setBusy(false);
         getOWLModelManager().addListener(modelListener);
         getOWLModelManager().addOntologyChangeListener(changeListener);
@@ -193,6 +206,22 @@ public class FormodView extends AbstractOWLViewComponent {
         if (en != null) {
             en.cancel();
         }
+    }
+
+    /** Ends the kept ForMod process (off the EDT: it may take a few seconds). */
+    private void releaseCache() {
+        String was = FormodEngine.loaded();
+        Thread t = new Thread(() -> {
+            FormodEngine.releaseAll();
+            SwingUtilities.invokeLater(() -> {
+                if (!was.isEmpty()) {
+                    append("[plugin] cache released: " + was);
+                    status.setText("cache released");
+                }
+            });
+        }, "formod-release");
+        t.setDaemon(true);
+        t.start();
     }
 
     // ---- signature ------------------------------------------------------------------------
@@ -376,7 +405,9 @@ public class FormodView extends AbstractOWLViewComponent {
         s.elPlus = elPlus.isSelected();
         s.preprocess = preprocess.isSelected();
         s.timeoutS = ((Number) timeout.getValue()).doubleValue();
+        s.keepLoaded = keep.isSelected();
         Preferences p = prefs();
+        p.putBoolean("keepLoaded", s.keepLoaded);
         p.putString("home", home.getText().trim());
         p.putString("python", s.python);
         p.putInt("timeout", (int) s.timeoutS);
@@ -460,7 +491,8 @@ public class FormodView extends AbstractOWLViewComponent {
         res.modules.forEach(modules::addElement);
         status.setText((res.merged.isEmpty() ? "" : res.merged.size() + " group(s) of equivalent names merged (see Log) · ")
                 + "status " + res.status + (res.satStep.isEmpty() ? "" : " · minimal modules: " + res.satStep)
-                + (res.timeS.isEmpty() ? "" : " · " + res.timeS + " s") + (res.message.isEmpty() ? "" : " · " + res.message));
+                + (res.timeS.isEmpty() ? "" : " · " + res.timeS + " s") + (res.message.isEmpty() ? "" : " · " + res.message)
+                + (FormodEngine.loaded().isEmpty() ? "" : " · cache in memory: " + FormodEngine.loaded()));
         status.setToolTipText(res.outDir == null ? null : "results in " + res.outDir);
         if (!modules.isEmpty()) {
             moduleList.setSelectedIndex(0);
@@ -577,6 +609,8 @@ public class FormodView extends AbstractOWLViewComponent {
     private void setBusy(boolean busy) {
         run.setEnabled(!busy);
         cancel.setEnabled(busy);
+        keep.setEnabled(!busy);
+        release.setEnabled(!busy);
         create.setEnabled(!busy && moduleList.getSelectedValue() != null);
         save.setEnabled(!busy && moduleList.getSelectedValue() != null);
     }

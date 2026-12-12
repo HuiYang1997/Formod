@@ -178,4 +178,35 @@ class FormodEngineIT {
                 .run(new OntologyExport(OntologyExportTest.load("SubClassOf(:A :B)")), "x", List.of("http://x/A"), List.of()));
         assertTrue(ex.getMessage().contains("run.py not found"));
     }
+
+    /** The kept ForMod process: reused for the same ontology, restarted after an edit, released on request. */
+    @Test
+    void keptProcessIsReusedRestartedAndReleased() throws Exception {
+        OWLOntology o = OWLManager.createOWLOntologyManager().loadOntologyFromOntologyDocument(
+                HOME.resolve("workspace/test/test.owl").toFile());
+        String name = FormodEngine.cacheName("test", "it-kept-" + System.nanoTime());
+        List<String> sig = List.of("1", "2", "3", "5");
+        FormodEngine.Result first = engine(false, false).run(new OntologyExport(o), name, sig, List.of("01"));
+        assertEquals("ok", first.status, String.join("\n", log));
+        assertTrue(FormodEngine.loaded().contains(name));
+        log.clear();
+        FormodEngine.Result again = engine(false, false).run(new OntologyExport(o), name, sig, List.of("01"));
+        assertEquals(first.modules.get(0).lines, again.modules.get(0).lines);
+        assertFalse(again.initialised);
+        assertTrue(log.stream().noneMatch(l -> l.contains("cache loaded and kept")), String.join("\n", log));
+        assertTrue(log.stream().anyMatch(l -> l.contains("cache kept loaded")));
+        OWLDataFactory df = o.getOWLOntologyManager().getOWLDataFactory();
+        o.getOWLOntologyManager().applyChange(new AddAxiom(o, df.getOWLSubClassOfAxiom(
+                df.getOWLClass(org.semanticweb.owlapi.model.IRI.create("1")), df.getOWLClass(org.semanticweb.owlapi.model.IRI.create("5")))));
+        log.clear();
+        FormodEngine.Result edited = engine(false, false).run(new OntologyExport(o), name, List.of("1", "5"), List.of("01"));
+        assertTrue(edited.initialised);
+        assertTrue(log.stream().anyMatch(l -> l.contains("cache loaded and kept")), String.join("\n", log));
+        assertEquals(6, edited.modules.get(0).lines.size());
+        FormodEngine.releaseAll();
+        assertEquals("", FormodEngine.loaded());
+        long serving = ProcessHandle.allProcesses().filter(p -> p.info().commandLine().orElse("").contains("serve")
+                && p.info().commandLine().orElse("").contains(name)).count();
+        assertEquals(0, serving);
+    }
 }

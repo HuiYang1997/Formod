@@ -47,6 +47,8 @@ Environment variables:
 - `FORMOD_ELK_JAVA_OPTS`, `FORMOD_NUMJUST_JAVA_OPTS`, `FORMOD_SAT_JAVA_OPTS`: JVM options, e.g. `-Xmx8g`.
 - `FORMOD_NO_TERM_OPT=1` switches off the optimisation for acyclic terminologies; `FORMOD_DEBUG=1` prints debugging output; `FORMOD_KEEP=1` keeps the intermediate files of a run (`.formod/` in the output folder, with the Horn clauses `encoding.*` per signature).
 
+`python run.py serve <ontology.owl> [--name <name>]` loads the cache once and answers requests on standard input (one JSON line `{"target": <signature file or folder>, "out": <dir>}` each, answered like a run), so that a caller such as the Protégé plugin does not reload the cache for every query.
+
 `init` must be repeated when the ontology file changes or ForMod is updated (older caches are rejected). `PYTHONHASHSEED` is pinned to `0` (unless set), so repeated runs give the same modules.
 
 ## Steps run by `run.py`
