@@ -51,6 +51,11 @@ say = builtins.print
 _pprint_orig = pprint
 
 
+def place_holder_fill(place_holder, name):
+    # FIX(placeholder): fill only the placeholder X (the last X); replace("X") also hit role names containing X
+    return f"<{name}>".join(place_holder.rsplit("X", 1)) if "placeholder" in FIX else place_holder.replace("X", f"<{name}>")
+
+
 def print(*args, **kwargs):
     if FORMOD_DEBUG:
         builtins.print(*args, **kwargs)
@@ -1089,7 +1094,7 @@ class dominant_ini(trace_inference):
                                         print("place_holder:", place_holder)
                                         if n in self.sig_c:
                                             new_Con = f"N{n}_{r}_{n_next_str}" 
-                                            owl_str += trans_back(f'(equivalent <{new_Con}> {place_holder.replace("X", f"<{n}>")})\n')
+                                            owl_str += trans_back(f'(equivalent <{new_Con}> {place_holder_fill(place_holder, n)})\n')
                                             owl_str += trans_back(f'(implies <{new_Con}> <{D_defined[D]}>)\n')
                                             self.owl2ind[f'{new_Con} {D_defined[D]}'].append(str(self.a_ind))
                                             ind2CD[str(self.a_ind)] = (n, None, (r, n_next))
@@ -1099,7 +1104,7 @@ class dominant_ini(trace_inference):
                                             if n in m2C:
                                                 for N_C in m2C[n]:
                                                     new_Con = f"N{N_C}_{r}_{n_next_str}"
-                                                    owl_str += trans_back(f'(equivalent <{new_Con}> {place_holder.replace("X", f"<{N_C}>")})\n')
+                                                    owl_str += trans_back(f'(equivalent <{new_Con}> {place_holder_fill(place_holder, N_C)})\n')
                                                     owl_str += trans_back(f'(implies <{new_Con}> <{D_defined[D]}>)\n')
                                                     self.owl2ind[f'{new_Con} {D_defined[D]}'].append(str(self.a_ind))
                                                     ind2CD[str(self.a_ind)] = (n, proof_for[n, N_C] if "joinid" in FIX else N_C.split("_")[1], (r, n_next))
