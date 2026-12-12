@@ -32,10 +32,10 @@ def formod(name, *args, run_dir=None):
 
 def init(owl, el_plus, pre, name=None):
     name = name or os.path.splitext(os.path.basename(owl))[0]
-    if not re.fullmatch(r'[\w.-]+', name):
-        sys.exit(f'ontology name {name!r}: use letters, digits, ".", "-", "_" (or give --name)')
     if os.path.exists(LAST):
         os.remove(LAST)  # a failed init leaves no ontology selected
+    if not re.fullmatch(r'[\w.-]+', name):
+        sys.exit(f'ontology name {name!r}: use letters, digits, ".", "-", "_" (or give --name)')
     d = os.path.join(HERE, 'workspace', name)
     target = os.path.join(d, name + '.owl')
     os.makedirs(d, exist_ok=True)
@@ -93,6 +93,8 @@ def run(target, name, out):
         sys.exit(f'output folder {out} is not empty')
     if ' ' in out:
         sys.exit(f'output folder {out}: no spaces, please (use --out)')
+    if any(os.path.basename(path) in ('.formod', 'summary.csv') for path in files):
+        sys.exit('reserved signature file name (.formod or summary.csv)')
     work = os.path.join(out, '.formod')
     os.makedirs(os.path.join(work, 'sig'))
     mapper = signature_mapper(name)
@@ -105,7 +107,7 @@ def run(target, name, out):
         sys.exit(f'ForMod failed (see the messages above); intermediate files in {work}')
 
     with open(os.path.join(HERE, 'workspace', name, name + '.owl'), encoding='utf-8-sig') as f:
-        prefixes = [' '.join(p.split()) + '\n' for p in re.findall(r'Prefix\(\s*[\w.-]*:\s*=\s*<[^>]*>\s*\)', f.read())]
+        prefixes = [' '.join(p.split()) + '\n' for p in re.findall(r'(?m)^[ \t]*Prefix\(\s*[\w.-]*:\s*=\s*<[^>]*>\s*\)', f.read())]
     status = {}
     if os.path.exists(os.path.join(work, 'formod_status.csv')):
         with open(os.path.join(work, 'formod_status.csv'), newline='') as f:
@@ -174,12 +176,13 @@ if __name__ == '__main__':
             opts[a] = v
         elif a in ('--ontology', '--out', '--name'):
             opts[a] = next(it, None)
-            if opts[a] is None:
-                sys.exit(f'{a} needs a value')
         elif a.startswith('--'):
             opts[a] = True
         else:
             args.append(a)
+    for key in ('--ontology', '--out', '--name'):
+        if key in opts and not opts[key]:
+            sys.exit(f'{key} needs a value')
     unknown = set(opts) - {'--ontology', '--out', '--name', '--el-plus', '--preprocess'}
     if unknown:
         sys.exit(f'unknown option(s) {sorted(unknown)}\n' + __doc__)
