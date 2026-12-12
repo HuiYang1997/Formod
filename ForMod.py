@@ -582,7 +582,7 @@ class dominant_ini(trace_inference):
         # prove the named pair. Leave the strict taxonomy and proper H roots alone.
         if self.raw_conjunctions:
             # FIX(absorbed): in EL mode self.M also holds role-chain consequences that G does not have;
-            # there require the chain-free taxonomy as well.
+            # there trust M only for taxonomy pairs or names that are equivalent.
             strict = not self.el_plus_mode and self.ontology.axioms_RC
             extra = defaultdict(set)
             for body, head in self.raw_conjunctions:
@@ -591,7 +591,8 @@ class dominant_ini(trace_inference):
                 for name in body:
                     n = str(self.concepts2id[name])
                     if name != head and all(n in self.M[str(self.concepts2id[b])] and (
-                            not strict or b == name or b in self.subsumptions.get(name, ())) for b in body):
+                            not strict or b == name or b in self.subsumptions.get(name, ())
+                            or str(self.concepts2id[b]) in self.M[n]) for b in body):
                         extra[name].add(head)
             if extra:
                 self.G.subsumptions = dict(self.subsumptions)
