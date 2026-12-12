@@ -12,3 +12,5 @@ workspace/*/*.txt
 
 # Temporary files
 1
+workspace/*/results/
+workspace/.last_init.json

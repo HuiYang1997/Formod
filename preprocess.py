@@ -39,6 +39,29 @@ def concept_groups(taxonomy):
     return groups
 
 
+def local_names(names):  # local name -> IRI, None if ambiguous
+    local = {}
+    for n in set(names):
+        k = re.split('[#/:]', n)[-1]
+        local[k] = n if k not in local else None
+    return local
+
+
+def map_signature(text, rep, local):  # replace merged names by the full IRI of their representative
+    rows = []
+    for row in text.split('\n'):
+        tokens = []
+        for t in row.split():
+            bare = t.strip('<>')
+            iri = bare if bare in rep else local.get(bare)  # full IRI or unique local name
+            if iri in rep:
+                t = f'<{rep[iri]}>'  # full IRI: the representative's local name may be ambiguous
+            if t not in tokens:
+                tokens.append(t)
+        rows.append(' '.join(tokens))
+    return '\n'.join(rows)
+
+
 def main(name, new):
     src_dir, out_dir = f'workspace/{name}/', f'workspace/{new}/'
     sources, removed = {}, []
@@ -101,29 +124,15 @@ def main(name, new):
 
     with open(f'{out_dir}{new}.owl', 'w') as f:
         f.writelines(out)
-    local = {}  # local name -> IRI, None if ambiguous in the ontology
-    for n in {n for a in lines for n in NAME.findall(a)}:
-        k = re.split('[#/:]', n)[-1]
-        local[k] = n if k not in local else None
+    local = local_names(n for a in lines for n in NAME.findall(a))
     for d in sorted(os.listdir(src_dir)):
         if d == 'sig' or d.startswith('sig_'):
             os.makedirs(out_dir + d, exist_ok=True)
             for fn in os.listdir(src_dir + d):
                 with open(f'{src_dir}{d}/{fn}', encoding='utf-8-sig') as f:
-                    rows = f.read().split('\n')
-                new_rows = []
-                for row in rows:
-                    tokens = []
-                    for t in row.split():
-                        bare = t.strip('<>')
-                        iri = bare if bare in rep else local.get(bare)  # full IRI or unique local name
-                        if iri in rep:
-                            t = f'<{rep[iri]}>'  # full IRI: the representative's local name may be ambiguous
-                        if t not in tokens:
-                            tokens.append(t)
-                    new_rows.append(' '.join(tokens))
+                    text = f.read()
                 with open(f'{out_dir}{d}/{fn}', 'w') as f:
-                    f.write('\n'.join(new_rows))
+                    f.write(map_signature(text, rep, local))
     with open(out_dir + 'preprocess_map.json', 'w') as f:
         json.dump({'source': f'{src_dir}{name}.owl',
                    'concept_groups': {g[0]: g for g in groups_c}, 'role_groups': {g[0]: g for g in groups_r},
