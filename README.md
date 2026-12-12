@@ -64,7 +64,8 @@ The statistical results of the resulting pseudo-modules are saved in `record.csv
 
 ## Input
 
-- Prefixes, annotations, `#` comments, missing declarations and axioms over several lines are handled; each axiom must start on its own line.
+- Prefixes, annotations, comments (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line.
+- The module files list the axioms as they are written in the input file (an axiom over several lines on one line).
 - Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Other axioms stop the run with a message naming them.
 - Axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
 - Equivalent concept names are handled through the `EquivalentClasses` rows of the taxonomy file.
@@ -76,7 +77,7 @@ The statistical results of the resulting pseudo-modules are saved in `record.csv
 - `python ForMod.py <name> <start> <end>` processes only the signatures `sig/<k>` with `start <= k < end`.
 - `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `FORMOD_FIX=none` gives the previous behaviour, a comma list (e.g. `terminal,loop`) only the listed repairs; tag names are in `src/fix_flags.py`. `eqtax` (merge equivalent names) is used automatically when the taxonomy has `EquivalentClasses` rows.
 - `FORMOD_TIMEOUT`: time limit per signature in seconds (default 60).
-- `FORMOD_RUN_DIR`: directory for the per-signature results (default: the workspace), so several runs can share one `--init` cache.
+- `FORMOD_RUN_DIR`: directory with its own `sig/` folder and the per-signature results (default: the workspace), so several runs can share one `--init` cache.
 - `FORMOD_ELK_JAVA_OPTS`, `FORMOD_NUMJUST_JAVA_OPTS`: JVM options for the ELK and helper calls, e.g. `-Xmx8g`.
 - `FORMOD_NO_TERM_OPT=1`: switch off the optimisation for acyclic terminologies.
 - `FORMOD_DEBUG=1`: print the debugging output.
