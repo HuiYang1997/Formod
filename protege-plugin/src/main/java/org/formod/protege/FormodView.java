@@ -534,11 +534,11 @@ public class FormodView extends AbstractOWLViewComponent {
                 other.add(line);
             }
         }
-        if (!other.isEmpty()) {
+        for (String line : other) {  // one by one: two lines can be the same axiom (operand order)
             OWLOntology parsed = OWLManager.createOWLOntologyManager().loadOntologyFromOntologyDocument(
-                    new StringDocumentSource(document(other)));
-            if (parsed.getLogicalAxiomCount() < other.size()) {
-                throw new IllegalStateException("could not read all module axioms");
+                    new StringDocumentSource(document(List.of(line))));
+            if (parsed.getLogicalAxiomCount() != 1) {
+                throw new IllegalStateException("could not read the module axiom " + line);
             }
             out.addAll(parsed.getLogicalAxioms());
         }

@@ -92,6 +92,7 @@ public final class FormodEngine {
                 if (!process.waitFor(5, TimeUnit.SECONDS)) {
                     process.descendants().forEach(ProcessHandle::destroyForcibly);
                     process.destroyForcibly();
+                    process.waitFor(5, TimeUnit.SECONDS);  // its lock on the worker file ends only with it
                 }
             } catch (InterruptedException e) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
@@ -267,6 +268,8 @@ public final class FormodEngine {
             boolean disconnected = server != null && code == -1;  // e.g. only the ForMod.py child died
             if (code != 0 && !cancelled && !Files.exists(result.outDir.resolve("summary.csv"))
                     && (disconnected || out.stream().anyMatch(l -> l.contains("run init again") || l.contains("is not initialised")
+                            || l.startsWith("FileNotFoundError:") && l.contains("workspace/")
+                            || l.contains("JSONDecodeError:") || l.startsWith("EOFError:") || l.startsWith("_pickle.UnpicklingError:")
                             || l.startsWith("preprocessing cache ") && l.endsWith("rerun with --init")))) {
                 release(name);  // the cache was replaced meanwhile (e.g. by the command line)
                 prepare(export, owl, bytes, staging, name);
@@ -439,7 +442,8 @@ public final class FormodEngine {
         String use = settings.preprocess ? name + "_pre" : name;
         Path cache = record.getParent().resolveSibling(use);
         if (!Files.isRegularFile(record) || !Files.isRegularFile(cache.resolve(use + ".owl"))
-                || !Files.isRegularFile(cache.resolve("data/formod_preprocess_meta.json"))) {
+                || !Files.isRegularFile(cache.resolve("data/formod_preprocess_meta.json"))
+                || settings.elPlus && !Files.isRegularFile(cache.resolve("data_el_plus/el_plus_results.pickle"))) {
             return false;
         }
         String json = Files.readString(record);

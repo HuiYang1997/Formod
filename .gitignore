@@ -16,3 +16,9 @@ workspace/*/results/
 workspace/*/formod_init.json
 protege-plugin/target/
 workspace/.protege/
+workspace/*/data_el_plus/
+workspace/*/preprocess_map.json
+workspace/*_pre/sig/
+workspace/*_pre/sig_*/
+pakages/elk-tools/*.class
+pakages/elk-tools/*_normalized*.txt

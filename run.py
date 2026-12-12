@@ -95,7 +95,7 @@ def signature_mapper(name):  # after --preprocess: signatures name the represent
     with open(path) as f:
         groups = json.load(f)
     rep = {n: g[0] for k in ('concept_groups', 'role_groups') for g in groups[k].values() for n in g[1:]}
-    with open(os.path.join(HERE, 'workspace', name, name + '.owl')) as f:
+    with open(os.path.join(HERE, 'workspace', name, name + '.owl'), encoding='utf-8') as f:
         local = local_names(NAME.findall(f.read()) + list(rep))
     return lambda text: map_signature(text, rep, local)
 
@@ -141,7 +141,7 @@ def run(owl, target, name, out, engine=None):
     for k, path in enumerate(files):
         with open(path, encoding='utf-8-sig') as f:
             text = f.read()
-        with open(os.path.join(work, 'sig', str(k)), 'w') as f:
+        with open(os.path.join(work, 'sig', str(k)), 'w', encoding='utf-8') as f:
             f.write(mapper(text))
     if engine(rec, work) if engine else formod(name, *(['--el-plus'] if el_plus else []), run_dir=work):
         sys.exit(f'ForMod failed (see the messages above); intermediate files in {work}')
@@ -150,7 +150,7 @@ def run(owl, target, name, out, engine=None):
         prefixes = [' '.join(p.split()) + '\n' for p in re.findall(r'(?m)^[ \t]*Prefix\(\s*[\w.-]*:\s*=\s*<[^>]*>\s*\)', f.read())]
     status = {}
     if os.path.exists(os.path.join(work, 'formod_status.csv')):
-        with open(os.path.join(work, 'formod_status.csv'), newline='') as f:
+        with open(os.path.join(work, 'formod_status.csv'), newline='', encoding='utf-8') as f:
             status = {r['k']: r for r in csv.DictReader(f)}
     timeout = max(1, round(float(os.environ.get('FORMOD_TIMEOUT', '60')) * 1000))
     rows = []
@@ -161,21 +161,21 @@ def run(owl, target, name, out, engine=None):
         r = status.get(str(k), {'status': 'error', 'message': 'no result'})
         module, minimal, n_min, sat = [], [], '', ''
         if r['status'] == 'ok':
-            with open(os.path.join(q, 'approximate_module.txt')) as f:
+            with open(os.path.join(q, 'approximate_module.txt'), encoding='utf-8') as f:
                 module = [l.split(': ', 1)[1] for l in f.read().splitlines() if ': ' in l]
-            with open(os.path.join(d, 'module.owl'), 'w') as f:
+            with open(os.path.join(d, 'module.owl'), 'w', encoding='utf-8') as f:
                 f.write(''.join(prefixes) + 'Ontology(\n' + ''.join(a + '\n' for a in module) + ')\n')
             if not module:
                 n_min, sat = 1, 'ok'  # the empty module is the only one
             else:  # SAT step: pseudo-minimal modules from the Horn clauses
                 sat_dir = os.path.join(work, 'sat', str(k))
-                p = subprocess.run(['java', *os.environ.get('FORMOD_SAT_JAVA_OPTS', '').split(), '-jar', SAT_JAR,
+                p = subprocess.run(['java', '-Dfile.encoding=UTF-8', *os.environ.get('FORMOD_SAT_JAVA_OPTS', '').split(), '-jar', SAT_JAR,
                                     '--cnf-folder', q, '--output-dir', sat_dir, '--query-id', '0',
                                     '--timeout-ms', str(timeout), '--selection', 'THRESHOLD'],
-                                   capture_output=True, text=True)
+                                   capture_output=True, encoding='utf-8', errors='replace')
                 listing, record = os.path.join(sat_dir, 'module_list.txt'), os.path.join(sat_dir, 'record.csv')
                 if os.path.exists(listing):
-                    with open(listing) as f:
+                    with open(listing, encoding='utf-8') as f:
                         for l in f.read().splitlines():
                             if l.startswith('Justification'):  # header: Justification i | query=0 | size=n
                                 minimal.append(re.sub(r'^Justification (\d+) \| query=\S+ \|', r'Module \1 |', l))
@@ -190,30 +190,33 @@ def run(owl, target, name, out, engine=None):
                 else:
                     sat = 'error: ' + (p.stderr.strip().splitlines() or ['no output'])[-1][:200]
             if minimal or not module:
-                with open(os.path.join(d, 'minimal_modules.txt'), 'w') as f:
+                with open(os.path.join(d, 'minimal_modules.txt'), 'w', encoding='utf-8') as f:
                     f.write('\n'.join(minimal) + '\n' if module else 'Module 1 | size=0\n')
         rows.append({'signature': sig, 'status': r['status'], 'module_size': len(module) if r['status'] == 'ok' else '',
                      'pseudo_minimal_modules': n_min, 'sat_step': sat, 'time_s': r.get('time_total_s', ''),
                      'message': r.get('message', '')})
-    with open(os.path.join(out, 'summary.csv'), 'w', newline='') as f:
+    with open(os.path.join(out, 'summary.csv'), 'w', newline='', encoding='utf-8') as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
     if not os.environ.get('FORMOD_KEEP'):
         shutil.rmtree(work)
     good = sum(r['status'] == 'ok' and r['sat_step'] == 'ok' for r in rows)
-    print(f'{good}/{len(rows)} signature(s) done completely; results in {out}')
+    display = out.replace('\x1e', r'\x1e') if engine else out
+    print(f'{good}/{len(rows)} signature(s) done completely; results in {display}')
     if good < len(rows):
         sys.exit(1)
 
 
 def serve(owl, name0):
-    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
     base, record = ontology_name(owl, name0)
     if not os.path.exists(record):
         sys.exit(f'{owl} is not initialised as {base!r}: run `python run.py init {owl}` first')
     with open(record) as f:
         loaded = json.load(f)
+    meta = os.path.join(HERE, 'workspace', loaded['use'], 'data', 'formod_preprocess_meta.json')
+    loaded_meta = sha1(meta)
     env = dict(os.environ, PYTHONHASHSEED=os.environ.get('PYTHONHASHSEED', '0'), PYTHONIOENCODING='utf-8')
     env['FORMOD_COOKIE'] = os.urandom(16).hex()  # distinguish control lines from helper diagnostics
     child = subprocess.Popen([sys.executable, 'ForMod.py', loaded['use'], '--serve',
@@ -233,7 +236,7 @@ def serve(owl, name0):
         sys.exit('ForMod stopped')
 
     def engine(rec, work):
-        if rec != loaded:  # init ran again meanwhile: this process holds the old cache
+        if rec != loaded or sha1(meta) != loaded_meta:  # direct ForMod.py --init only changes the metadata
             sys.exit(f'cache {rec["use"]} changed or missing: run init again')
         child.stdin.write(json.dumps(work) + '\n')  # a path can itself contain CR or LF
         child.stdin.flush()
@@ -261,6 +264,7 @@ def serve(owl, name0):
 
 
 if __name__ == '__main__':
+    os.environ['PYTHONUTF8'] = '1'  # helpers exchange UTF-8 files, including on legacy locales
     args, opts = [], {}
     it = iter(sys.argv[1:])
     for a in it:

@@ -4,7 +4,7 @@ This is a prototype implementation of the algorithm ForMod. Given an EL or EL+ o
 
 ## Requirements
 
-- Python 3 with `pip install halp tqdm line_profiler func_timeout psutil` (without `psutil` a timeout stops only the `java` process ForMod started; where `java` is a launcher, as Oracle's on Windows, the JVM it starts can then keep running);
+- Python 3.8+ with `pip install halp tqdm line_profiler func_timeout psutil` (without `psutil` a timeout stops only the `java` process ForMod started; where `java` is a launcher, as Oracle's on Windows, the JVM it starts can then keep running);
 - Java 17 or later (ELK and the SAT tool are bundled in `pakages/`).
 
 Run all commands from the repository root.
@@ -20,7 +20,7 @@ python run.py path/to/ontology.owl path/to/signature.txt
 python run.py path/to/ontology.owl path/to/signatures/
 ```
 
-`init` names the ontology after its file (`--name <name>` sets another name, e.g. for two files with the same name; give it to the runs as well; with `--preprocess` the cache is kept under `<name>_pre`). A run stops if the ontology file differs from the one given to `init`. It takes the files directly in the folder (not in subfolders); `--out <dir>` sets the output folder (default `workspace/<name>/results/<signature or folder>_<time>/`). Example with the bundled ontology:
+`init` names the ontology after its file (`--name <name>` sets another name, e.g. for two files with the same name; give it to the runs as well; with `--preprocess` the cache is kept under `<name>_pre`). A run stops if the ontology file differs from the one given to `init`. It reads non-hidden files directly in the folder. Use an empty or new output directory with no spaces in its absolute path. `--out <dir>` overrides the default `workspace/<name>/results/<signature or folder>_<time>/` (under `<name>_pre` after preprocessing). Example with the bundled ontology:
 
 ```bash
 python run.py init workspace/test/test.owl
@@ -29,14 +29,14 @@ python run.py workspace/test/test.owl workspace/test/sig
 
 ## Output
 
-For each signature file `<s>` the output folder contains `<s>/module.owl`, the module computed by ForMod in OWL functional syntax, and `<s>/minimal_modules.txt`, the pseudo-minimal modules found in it by the SAT step (smallest first). `summary.csv` lists, per signature, the status, the module size, the number of pseudo-minimal modules, the state of the SAT step (`timeout` if not all were found within the time limit) and the time of the module computation. `run.py` exits with code 1 if a signature failed.
+For each completed signature `<s>` the output folder contains `<s>/module.owl`, the module computed by ForMod in OWL functional syntax, and `<s>/minimal_modules.txt`, the pseudo-minimal modules found in it by the SAT step (smallest first). `summary.csv` lists, per signature, the status, the module size, the number of pseudo-minimal modules, the state of the SAT step (`timeout` if not all were found within the time limit) and the time of the module computation. `run.py` exits with code 1 if a signature failed.
 
 ## Input
 
 **Signature file:** two lines, the concept names on the first and the role names on the second (either may be empty), separated by spaces. Names are full IRIs (with or without `<>`) or local names, if these are unique in the ontology.
 
 **Ontology:** OWL functional syntax.
-- Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Use `--el-plus` whenever the ontology has role inclusions or chains; in this mode role names must not contain `+` or `-`. Other axioms stop `init` with a message naming them; axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
+- Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Use `--el-plus` for role inclusions or chains. This mode rejects recursive chains such as `r ∘ s ⊑ r` and role names containing `+` or `-`. Run GALEN in EL mode with `--preprocess` to omit the EL+ inference step. `TransitiveObjectProperty` is not supported yet (EL+ rejects it as a recursive chain, EL mode stops with an error for each signature); in EL mode write it as `SubObjectPropertyOf(ObjectPropertyChain(r r) r)`. Other axioms stop `init` with a message naming them; axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
 - Prefixes, annotations, comments between axioms (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line. Modules list the axioms as they are written in the input file (an axiom over several lines on one line).
 - The ontology must not contain equivalent concept names (as found by ELK), equivalent roles (`EquivalentObjectProperties`, or roles that include each other), repeated axioms or tautologies such as `SubClassOf(A A)`; unsatisfiable named classes are not supported. `init` stops if it finds one. With `--preprocess`, `init` first replaces every group of equivalent concept or role names by one representative and removes repeated axioms and tautologies (`preprocess.py`). The modules are then subsets of this preprocessed ontology, `workspace/<name>_pre/<name>_pre.owl`; signatures are mapped automatically, and `workspace/<name>_pre/preprocess_map.json` lists the groups and the input axioms of every changed axiom. A name used both as a class and as a role cannot be merged. GALEN and SNOMED CT need `--preprocess`.
 
@@ -49,7 +49,7 @@ Environment variables:
 
 `python run.py serve <ontology.owl> [--name <name>]` loads the cache once and answers requests on standard input (one JSON line `{"target": <signature file or folder>, "out": <dir>}` each, answered like a run), so that a caller such as the Protégé plugin does not reload the cache for every query.
 
-`init` must be repeated when the ontology file changes or ForMod is updated (older caches are rejected). `PYTHONHASHSEED` is pinned to `0` (unless set), so repeated runs give the same modules.
+`init` must be repeated when the ontology file changes or ForMod is updated (some older caches still load). `PYTHONHASHSEED` is pinned to `0` (unless set), so repeated runs give the same modules.
 
 ## Steps run by `run.py`
 

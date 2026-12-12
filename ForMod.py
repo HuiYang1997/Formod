@@ -1208,7 +1208,9 @@ class dominant_ini(trace_inference):
         # FIX: optional JVM options for the helper JVM (env FORMOD_NUMJUST_JAVA_OPTS, e.g. -Xmx2g); default: none, as before.
         opts = shlex.shlex(os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', ''), posix=True)  # quote a path with ' in "..."
         opts.whitespace_split = True
-        opts.commenters = opts.escape = ''  # quoted values, literal Windows paths, no shell
+        opts.commenters = ''  # quoted values, no shell
+        if os.name == 'nt':
+            opts.escape = ''  # literal Windows paths
         java_numjust = ['java', *opts,
                         '-jar', 'pakages/numjust/numOfJust.jar', path_owl, path_sub, path_result]
         if queries:
@@ -2274,6 +2276,8 @@ def _owl_fingerprint(path, name_ontology, el_plus_mode):
         head_to_term, term_to_head = {}, {}
         for row in stream:
             h.update(row)
+            if not row.isascii():  # old locale-dependent taxonomies could silently lose these names
+                features["utf8"] = True
             if row.startswith((b"SubClassOf(Object", b"EquivalentClasses(Object")):
                 features["leftgci"] = True
             if not features.get("multidef") and row.startswith(b"EquivalentClasses("):
@@ -2323,10 +2327,10 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
         say(SERVE_READY, flush=True)
         for line in requests:
             # run.py sends a JSON string. Still accept a raw directory from direct callers.
-            directory = json.loads(line) if line.startswith('"') else line.rstrip('\r\n')
-            m.run_dir = os.path.join(directory, '')
-            m.sig_path = m.run_dir + 'sig'
             try:
+                directory = json.loads(line) if line.startswith('"') else line.rstrip('\r\n')
+                m.run_dir = os.path.join(directory, '')
+                m.sig_path = m.run_dir + 'sig'
                 code = 0 if _signatures(m, type, el_plus_mode, None, None)[0] is not None else 1
             except BaseException as e:  # one request must not end the server (Ctrl-C and kill still do)
                 if isinstance(e, KeyboardInterrupt):
@@ -2339,7 +2343,7 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
     return time_out_list, elapsed, m
 
 
-_cookie = os.environ.pop('FORMOD_COOKIE', '')
+_cookie = os.environ.get('FORMOD_COOKIE', '')
 SERVE_READY, SERVE_DONE = '\x1eFORMOD-READY' + _cookie, '\x1eFORMOD-DONE' + _cookie
 
 
@@ -2504,11 +2508,17 @@ if __name__ == "__main__":
 
     # FIX: the extracted module depends on Python's set iteration order, i.e. on the per-process random string
     # hash seed. Pin the hash seed (default 0, override by exporting PYTHONHASHSEED) so that runs are reproducible.
-    if os.environ.get('PYTHONHASHSEED') is None:
-        os.environ['PYTHONHASHSEED'] = '0'
+    if os.environ.get('PYTHONHASHSEED') is None or not sys.flags.utf8_mode:
+        os.environ.setdefault('PYTHONHASHSEED', '0')
+        os.environ['PYTHONUTF8'] = '1'
         if os.name == 'nt':  # Windows: execv starts a new process and returns at once; wait for it instead
             sys.exit(subprocess.call([sys.executable] + sys.argv))
         os.execv(sys.executable, [sys.executable] + sys.argv)
+    os.environ.pop('FORMOD_COOKIE', None)  # helpers must not print the control-line cookie
+
+    for tool in ('ELK', 'NUMJUST'):
+        key = f'FORMOD_{tool}_JAVA_OPTS'
+        os.environ[key] = '-Dfile.encoding=UTF-8 ' + os.environ.get(key, '')
 
     # usage: python ForMod.py <ont> [start end] [--init] [--el-plus]
     # FIX: optional start/end (process only workspace/<ont>/sig/<k> with start <= k < end).

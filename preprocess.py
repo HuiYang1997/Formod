@@ -71,7 +71,7 @@ def main(name, new):
     taxonomy = out_dir + 'data_preprocess/source_taxonomy.owl'  # always classify with the bundled ELK: a supplied
     with open(out_dir + 'data_preprocess/source_el.owl', 'w') as f:  # taxonomy may lack the equivalence rows (GALEN)
         f.writelines(lines)
-    subprocess.run(f'java {os.environ.get("FORMOD_ELK_JAVA_OPTS", "")} -jar pakages/elk-tools/elk-standalone.jar '
+    subprocess.run(f'java -Dfile.encoding=UTF-8 {os.environ.get("FORMOD_ELK_JAVA_OPTS", "")} -jar pakages/elk-tools/elk-standalone.jar '
                    f'-i {out_dir}data_preprocess/source_el.owl -c -o {taxonomy}', shell=True, check=True)
     groups_c = concept_groups(taxonomy)
     inclusions = [NAME.findall(a) for a in lines if a.startswith('SubObjectPropertyOf(<')]  # r <= s (no chains)
