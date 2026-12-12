@@ -536,7 +536,10 @@ class dominant_ini(trace_inference):
 
         if start:
             path = self.path + 'data_preprocess/subsumption_direct_terminology.owl'
-            if not os.path.exists(path):  # INPUT: no taxonomy supplied: classify the axioms ForMod reads with ELK
+            supplied = os.path.exists(path)
+            if not supplied:
+                path = self.path + 'data_preprocess/auto_taxonomy.owl'
+            if not supplied and (self.initialize_mode or not os.path.exists(path)):
                 mkdir(self.path + 'data_preprocess')
                 with open(self.path + 'data_preprocess/input_el.owl', 'w') as f:
                     f.writelines(read_owl_lines(self.path + self.name_ontology + '.owl'))
