@@ -1,7 +1,7 @@
 import os
 
 from src.tools import formal_form, mkdir, depth_bigger_than, axiom_without_role_concepts, cut_axiom, \
-    transform_ObjectComplementOf, trans_back
+    transform_ObjectComplementOf, trans_back, read_owl_lines
 import json
 
 
@@ -49,15 +49,16 @@ class Ontology:
 
     def load_ontology(self):
         path = self.path + self.name_ontology
-        with open(path, 'r') as f:
-            data = f.readlines()
-            for line in data:
-                self.index_concepts_and_relation(line)
-        with open(path, 'r') as f:
-            data = f.readlines()
-            for line in data:
-                line = self.delete_Annotation(line)
-                self.renew(line)
+        if self.normalized_flag:  # INPUT: tolerant reader (same lines as the normalizer sees)
+            data = read_owl_lines(path)
+        else:  # the author's own normalization (nested and ALC input) reads the file as before
+            with open(path, 'r') as f:
+                data = f.readlines()
+        for line in data:
+            self.index_concepts_and_relation(line)
+        for line in data:
+            line = self.delete_Annotation(line)
+            self.renew(line)
 
     def index_concepts_and_relation(self, line):
         if '(' not in line or 'Assertion(' in line:
@@ -132,7 +133,7 @@ class Ontology:
         if '(' not in line or '<' not in line or 'Assertion(' in line:
             return
         for a in self.filter_box:
-            if a in line:
+            if a in line and a in axiom_without_role_concepts(line):  # INPUT: not a word inside an IRI
                 self.num_no_alc_axiom += 1
                 return
 

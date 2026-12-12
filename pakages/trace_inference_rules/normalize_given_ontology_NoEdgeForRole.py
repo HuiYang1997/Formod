@@ -1,4 +1,6 @@
 from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
+from src.tools import read_owl_lines
+import re
 import time
 import copy
 import json
@@ -90,7 +92,7 @@ def normalize(path_ontology, name_ontology):
     f1.write(
         'Prefix(:=<urn:absolute:galen7.owl#>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\nPrefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)\nPrefix(xml:=<http://www.w3.org/XML/1998/namespace>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\nPrefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)\nPrefix(skos:=<http://www.w3.org/2004/02/skos/core#>)\n\nOntology(\n')
     with open(f'{path_ontology}/{name_ontology}.owl', 'r') as f:
-        f_data = f.readlines()
+        f_data = read_owl_lines(f.name, strict=False)  # INPUT: tolerant reader (was f.readlines())
         for row in f_data:
             if '<' not in row:
                 continue
@@ -108,7 +110,7 @@ def normalize(path_ontology, name_ontology):
             else:
                 f = False
                 for s in split_box:
-                    if s in row:
+                    if s in row and s in re.sub(r'<[^>]*>', '', row):  # INPUT: not a word inside an IRI
                         # print(s,row)
                         f = True
                         break

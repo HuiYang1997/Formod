@@ -695,3 +695,106 @@ def replace_el_plus_role_pattern(concept_str):
     print("-----------------------------------")
     
     return result, placeholder
+
+# INPUT: tolerant reader of the ontology file, used by src/ontology.py and by the normalizer, so that both see the
+# same axioms in the same order. Lines of a file in the experiment-data form are returned unchanged.
+import re
+_OWL_STD = ('owl', 'rdf', 'rdfs', 'xsd', 'xml')
+_warned = set()
+_NON_EL = re.compile('ObjectUnionOf|ObjectComplementOf|ObjectAllValuesFrom|ObjectOneOf|ObjectHasValue|'
+                     'ObjectHasSelf|Cardinality|ObjectInverseOf|Data')
+
+
+def _not_normal(a):  # more than one constructor, or owl:Thing where the core expects a name
+    return a.count('(') > 2 or a.startswith(('SubClassOf(owl:Thing', 'EquivalentClasses(owl:Thing')) or (
+        'owl:Thing' in a and (a.startswith('EquivalentClasses(') or
+                              a.startswith('SubClassOf(Object') and 'owl:Thing)' in a[:a.index(')') + 1]))
+
+
+def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (the normalizer handles them)
+    import sys
+
+    def open_parens(s):  # '(' minus ')' outside "literals" and <IRIs>; only called when the raw counts differ
+        s = re.sub(r'"(?:[^"\\]|\\.)*"|<[^>]*>', '', s)
+        return s.count('(') - s.count(')')
+    head, axioms, errors, prefixes, declared, used = [], [], [], {}, set(), {}
+    expand, buf, skipped, kind, reorder = None, '', 0, 0, False  # kind: last role axiom, 1 inclusion, 2 chain
+    with open(path, encoding='utf-8-sig') as f:  # strips a BOM; CRLF is translated by Python
+        for no, line in enumerate(f, 1):
+            if buf or line[:1] in (' ', '\t'):
+                line = line.strip() + '\n'
+            if buf:  # continuation of an axiom spread over several lines
+                buf = buf[:-1] + ' ' + line if line.strip() else buf
+                if open_parens(buf) > 0:
+                    continue
+                line, buf = buf, ''
+            elif line[:1] in ('#', '\n', '') or line.startswith('Ontology(') or line.strip() == ')':
+                (head if not axioms else axioms).append(line)
+                continue
+            elif line.count('(') > line.count(')') and open_parens(line) > 0:
+                buf = line
+                continue
+            if not line.endswith('\n'):
+                line += '\n'
+            if line[-2:-1] in (' ', '\t') or '\t' in line or '  ' in line or '( ' in line or ' )' in line:
+                line = re.sub(r'\s+\)', ')', re.sub(r'\(\s+', '(', ' '.join(line.split()))) + '\n'
+            if line.startswith('Prefix('):
+                m = re.match(r'Prefix\(([\w.-]*):=<([^>]*)>\)', line)
+                if m and m.group(1) not in _OWL_STD:
+                    prefixes[m.group(1)] = m.group(2)
+                    expand = re.compile(r'"(?:[^"\\]|\\.)*"|<[^>]*>|(?<![\w:])(%s):([^\s()"<>]*)'
+                                        % '|'.join(re.escape(p) for p in prefixes))
+                head.append(line)
+                continue
+            if expand is not None and ':' in line:
+                line = expand.sub(lambda m: m.group(0) if m.group(1) is None
+                                  else f'<{prefixes[m.group(1)]}{m.group(2)}>', line)
+            if 'Annotation(' in line and not line.startswith('Annotation'):  # drop axiom annotations
+                old = None
+                while old != line:
+                    old, line = line, re.sub(r'Annotation\((?:[^()"]|"(?:[^"\\]|\\.)*")*\)\s*', '', line)
+            if line.startswith(('Declaration(', 'Annotation', 'Import(')) or line.strip() == ')':
+                if line.startswith('Declaration(') and '<' in line:  # one entity per declaration
+                    declared.add(line[line.index('<') + 1:line.index('>')])
+                (head if not axioms else axioms).append(line)
+                continue
+            if _NON_EL.search(line) and _NON_EL.search(re.sub(r'<[^>]*>', '', line)):
+                skipped += 1
+            elif line.startswith(('SubClassOf(', 'EquivalentClasses(')):
+                if _not_normal(line):
+                    errors.append(f'line {no}: {line.strip()}')
+                axioms.append(line)
+                reorder = reorder or kind > 0
+                for r, n in re.findall(r'(ObjectSomeValuesFrom\()?<([^>]*)>', line):
+                    used.setdefault(n, 'ObjectProperty' if r else 'Class')
+            elif line.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty(', 'EquivalentObjectProperties(')):
+                names = re.findall(r'<[^>]*>', line)
+                new = [line]
+                if line.startswith('Equivalent') and len(names) == 2:  # r == s: two role inclusions
+                    new = [f'SubObjectPropertyOf({names[0]} {names[1]})\n', f'SubObjectPropertyOf({names[1]} {names[0]})\n']
+                elif line.startswith('Equivalent') or ('Chain' in line and len(names) != 3):
+                    errors.append(f'line {no}: {line.strip()}')
+                reorder = reorder or kind > 1 and 'Chain' not in line
+                kind = 2 if 'Chain' in line else 1
+                axioms += new
+                for n in names:
+                    used.setdefault(n[1:-1], 'ObjectProperty')
+            else:
+                skipped += 1
+    if buf:
+        errors.append(f'unbalanced parentheses at the end of the file')
+    if errors and strict:
+        raise ValueError(f'{path}: {len(errors)} axiom(s) not in the form ForMod reads (EL normal form: at most one '
+                         f'ObjectSomeValuesFrom/ObjectIntersectionOf per axiom, binary role chains, owl:Thing not as '
+                         f'a filler on the left). Normalize the ontology first. ' + '; '.join(errors[:3]))
+    if skipped and _os.path.normpath(path) not in _warned:  # once per file (both readers use this function)
+        _warned.add(_os.path.normpath(path))
+        sys.stderr.write(f'WARNING: {path}: {skipped} axiom(s) outside EL/EL+ ignored\n')
+    tail = []
+    while axioms and axioms[-1].strip() in ('', ')') or axioms and axioms[-1][0] == '#':
+        tail.insert(0, axioms.pop())
+    if reorder:  # ForMod numbers class axioms, then role inclusions, then chains: move role axioms behind
+        role = lambda a: a.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty('))
+        axioms = [a for a in axioms if not role(a)] + sorted((a for a in axioms if role(a)), key=lambda a: 'Chain' in a)
+    decl = [f'Declaration({t}(<{n}>))\n' for n, t in used.items() if n not in declared]
+    return head + decl + axioms + tail

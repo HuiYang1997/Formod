@@ -4,7 +4,7 @@ from src.fix_flags import FIX, requested  # FIX(switches): process-wide review c
 from halp.directed_hypergraph import DirectedHypergraph
 from pakages.resolution.tools import renew
 from src.ontology import Ontology
-from src.tools import split_two_part, unfold, mkdir, trans_back, trans, replace_el_plus_role_pattern
+from src.tools import split_two_part, unfold, mkdir, trans_back, trans, replace_el_plus_role_pattern, read_owl_lines
 from tqdm import tqdm
 import re
 from src.trace_inference import trace_inference
@@ -488,6 +488,21 @@ class dominant_ini(trace_inference):
             # trailing blank or an empty role line, and ate the last character if the final newline was missing.
             self.sig_c = frozenset(data[0].split()) if len(data) > 0 else frozenset()
             self.sig_r = frozenset(data[1].split()) if len(data) > 1 else frozenset()
+            # INPUT: also accept <IRI>, local names (after the last '#', '/' or ':') and names on the other line
+            known_c, known_r = self.ontology.concepts, self.ontology.relations
+            if len(data) > 2 or not (self.sig_c <= known_c.keys() and self.sig_r <= known_r.keys()):
+                local = {}
+                for n in list(known_c) + list(known_r):
+                    k = re.split('[#/:]', n)[-1]
+                    local[k] = n if k not in local else None  # None: ambiguous
+                sig = (set(), set())
+                for i, row in enumerate(data):
+                    for t in row.split():
+                        t = t[1:-1] if t[:1] == '<' and t[-1:] == '>' else t
+                        t = t if t in known_c or t in known_r else local.get(t) or t
+                        c = (t in known_c) if (t in known_c) != (t in known_r) else i == 0  # punned name: by line
+                        sig[0 if c else 1].add(t)
+                self.sig_c, self.sig_r = frozenset(sig[0]), frozenset(sig[1])
             if self.verbose:
                 self.logger.info(f'#########signature loaded!, num_concept:{len(self.sig_c)}, num_role:{len(self.sig_r)}')
         
@@ -521,6 +536,13 @@ class dominant_ini(trace_inference):
 
         if start:
             path = self.path + 'data_preprocess/subsumption_direct_terminology.owl'
+            if not os.path.exists(path):  # INPUT: no taxonomy supplied: classify the axioms ForMod reads with ELK
+                mkdir(self.path + 'data_preprocess')
+                with open(self.path + 'data_preprocess/input_el.owl', 'w') as f:
+                    f.writelines(read_owl_lines(self.path + self.name_ontology + '.owl'))
+                if os.system(f'java {os.environ.get("FORMOD_ELK_JAVA_OPTS", "")} -jar pakages/elk-tools/elk-standalone.jar '
+                             f'-i {self.path}data_preprocess/input_el.owl -c -o {path}') != 0:
+                    raise RuntimeError(f'ELK classification of {self.path}data_preprocess/input_el.owl failed')
             # print("=======calculate direct subsumption of terminology====")
             # os.system(f'java -jar pakages/elk-tools/elk-standalone.jar -i pakages/elk-tools/{self.name_ontology}_terminology.owl -c -o {path}')
 
