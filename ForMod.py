@@ -405,6 +405,11 @@ class dominant_ini(trace_inference):
                 if axiom[1] == 'e':
                     self.ont_H.add_hyperedge({B}, {A})
                     self.renew_concept_count(B)
+                    for part in l_1[3:]:
+                        other = part.split('>')[0]
+                        self.ont_H.add_hyperedge({A}, {other})
+                        self.ont_H.add_hyperedge({other}, {A})
+                        self.renew_concept_count(other)
                 continue
 
             literal = axiom_s[2]

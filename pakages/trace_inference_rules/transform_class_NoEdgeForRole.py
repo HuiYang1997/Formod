@@ -209,6 +209,11 @@ def transform_class(path_ontology, name_ontology, count_c=38579, l_concepts_part
                 list_E.append(0)
                 list_E += [int(s.split('>')[0][1:]) for s in row_s[2:]]
                 if cl == 'equiv':
+                    if len(list_E) > 3 and string.count('(') == 1:  # named n-ary equivalence, same source ID
+                        for other in list_E[2:]:
+                            E.setdefault(first_id, []).append([k_E - 1, 0, other])
+                            E.setdefault(other, []).append([k_E - 1, 0, first_id])
+                        continue
                     if len(list_E) > 3:  # record definite axioms (equi #.. (and ...))
                         if first_id in D_edge:
                             D_edge[first_id].append(list_E)
