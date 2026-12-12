@@ -574,7 +574,10 @@ class dominant_ini(trace_inference):
                         else:
                             self.subsumptions_direct[f_id] = {l_id}
                     elif row.startswith('EquivalentClasses(<') and row.count('(') == 1:
-                        group = [n for n in re.findall(r'<([^>]+)>', row) if not n.startswith(('owl:', 'http://www.w3.org/2002/07/owl#'))]
+                        owl, names = 'http://www.w3.org/2002/07/owl#', re.findall(r'<([^>]+)>', row)
+                        if FIX and "eqtax" not in FIX and owl + 'Nothing' in names:  # EL has no bottom
+                            raise ValueError(f'{path}: unsatisfiable named classes are not supported: {row.strip()}')
+                        group = [n for n in names if n not in (owl + 'Thing', owl + 'Nothing')]
                         if len(group) > 1:
                             groups.append(group)
 

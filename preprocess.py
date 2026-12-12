@@ -30,7 +30,10 @@ def concept_groups(taxonomy):
     with open(taxonomy) as f:
         for row in f:
             if row.startswith('EquivalentClasses(<') and row.count('(') == 1:
-                g = sorted(n for n in NAME.findall(row) if not n.startswith(('owl:', OWL)))  # A == owl:Nothing
+                names = NAME.findall(row)
+                if OWL + 'Nothing' in names:  # EL has no bottom
+                    sys.exit(f'{taxonomy}: unsatisfiable named classes are not supported: {row.strip()}')
+                g = sorted(n for n in names if n != OWL + 'Thing')
                 if len(g) > 1:
                     groups.append(g)
     return groups
