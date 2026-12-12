@@ -482,7 +482,7 @@ class dominant_ini(trace_inference):
             path = self.sig_path + "/" + file
         else:
             path = f'{self.sig_path}_{type}/{file}'
-        with open(path, 'r') as f:
+        with open(path, encoding='utf-8-sig') as f:
             data = f.readlines()
             # FIX: robust parsing. The old data[i][:-1].split(' ') produced an empty-string symbol for a
             # trailing blank or an empty role line, and ate the last character if the final newline was missing.

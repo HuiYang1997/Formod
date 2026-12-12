@@ -739,7 +739,7 @@ def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (
             if line[-2:-1] in (' ', '\t') or '\t' in line or '  ' in line or '( ' in line or ' )' in line:
                 line = re.sub(r'\s+\)', ')', re.sub(r'\(\s+', '(', ' '.join(line.split()))) + '\n'
             if line.startswith('Prefix('):
-                m = re.match(r'Prefix\(([\w.-]*):=<([^>]*)>\)', line)
+                m = re.match(r'Prefix\(([\w.-]*):\s*=\s*<([^>]*)>\)', line)
                 if m and m.group(1) not in _OWL_STD:
                     prefixes[m.group(1)] = m.group(2)
                     expand = re.compile(r'"(?:[^"\\]|\\.)*"|<[^>]*>|(?<![\w:])(%s):([^\s()"<>]*)'
@@ -769,13 +769,14 @@ def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (
                     used.setdefault(n, 'ObjectProperty' if r else 'Class')
             elif line.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty(', 'EquivalentObjectProperties(')):
                 names = re.findall(r'<[^>]*>', line)
+                chain = line.startswith('SubObjectPropertyOf(ObjectPropertyChain(')
                 new = [line]
                 if line.startswith('Equivalent') and len(names) == 2:  # r == s: two role inclusions
                     new = [f'SubObjectPropertyOf({names[0]} {names[1]})\n', f'SubObjectPropertyOf({names[1]} {names[0]})\n']
-                elif line.startswith('Equivalent') or ('Chain' in line and len(names) != 3):
+                elif line.startswith('Equivalent') or (chain and len(names) != 3):
                     errors.append(f'line {no}: {line.strip()}')
-                reorder = reorder or kind > 1 and 'Chain' not in line
-                kind = 2 if 'Chain' in line else 1
+                reorder = reorder or kind > 1 and not chain
+                kind = 2 if chain else 1
                 axioms += new
                 for n in names:
                     used.setdefault(n[1:-1], 'ObjectProperty')
@@ -795,6 +796,6 @@ def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (
         tail.insert(0, axioms.pop())
     if reorder:  # ForMod numbers class axioms, then role inclusions, then chains: move role axioms behind
         role = lambda a: a.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty('))
-        axioms = [a for a in axioms if not role(a)] + sorted((a for a in axioms if role(a)), key=lambda a: 'Chain' in a)
+        axioms = [a for a in axioms if not role(a)] + sorted((a for a in axioms if role(a)), key=lambda a: a.startswith('SubObjectPropertyOf(ObjectPropertyChain('))
     decl = [f'Declaration({t}(<{n}>))\n' for n, t in used.items() if n not in declared]
     return head + decl + axioms + tail

@@ -177,7 +177,7 @@ class Ontology:
 
         elif line[0] in self.valid_first_literals:
             if 'ObjectPropert' in axiom_without_role_concepts(line):  # to include two cases "Property" or "Properties"
-                if 'Chain' in line:
+                if line.startswith('SubObjectPropertyOf(ObjectPropertyChain('):
                     assert line[0] != 'E'
                     self.axioms_RC[line[:-1]] = self.num_axiom
                 else:

@@ -118,7 +118,7 @@ def normalize(path_ontology, name_ontology):
                     continue
             row_new = trans(row)[:-1]
             if row[3] == 'O':  # 'SubObjectPropertyof(...)'
-                if 'Chain' in row:
+                if row.startswith('SubObjectPropertyOf(ObjectPropertyChain('):
                     update_dic_r_s_t(row_new)  # r\circ s belongs to t
                     axiom_rst.append(row_new)
                 else:
