@@ -22,6 +22,7 @@ from src.tools import read_owl_lines, _role_cycles
 LOGICAL = ('SubClassOf(', 'EquivalentClasses(', 'SubObjectPropertyOf(', 'TransitiveObjectProperty(',
            'EquivalentObjectProperties(')
 NAME = re.compile(r'<([^>]*)>')
+OWL = 'http://www.w3.org/2002/07/owl#'
 
 
 def concept_groups(taxonomy):
@@ -29,7 +30,7 @@ def concept_groups(taxonomy):
     with open(taxonomy) as f:
         for row in f:
             if row.startswith('EquivalentClasses(<') and row.count('(') == 1:
-                g = sorted(n for n in NAME.findall(row) if not n.startswith('owl:'))
+                g = sorted(n for n in NAME.findall(row) if not n.startswith(('owl:', OWL)))  # A == owl:Nothing
                 if len(g) > 1:
                     groups.append(g)
     return groups
@@ -56,11 +57,18 @@ def main(name, new):
             inclusions += [x for m in n[1:] for x in ([n[0], m], [m, n[0]])]
     groups_r = _role_cycles([[f'<{p}>', f'<{q}>'] for p, q in (x for x in inclusions if len(x) == 2)])
     rep = {n: g[0] for g in groups_c + groups_r for n in g[1:]}  # representative: first name in sorted order
+    roles = {n for a in lines for n in re.findall(r'ObjectSomeValuesFrom\(<([^>]*)>', a)} | {
+        n for a in lines if a.startswith(LOGICAL[2:] + ('Declaration(ObjectProperty(',)) for n in NAME.findall(a)}
+    classes = {n for a in lines if a.startswith(LOGICAL[:2]) for n in NAME.findall(re.sub(
+        r'ObjectSomeValuesFrom\(<[^>]*>', '', a))}
+    pun = [n for g in groups_c + groups_r for n in g if n in roles and n in classes]
+    if pun:  # one IRI as class and role: a textual renaming would also rename the role
+        sys.exit(f'{pun[0]} is used as a class and as a role; preprocess.py does not support this')
 
     def rename(text):
         return NAME.sub(lambda m: f'<{rep.get(m.group(1), m.group(1))}>', text) if rep else text
 
-    out, origin, seen = [], {}, set()
+    out, origin, seen = [], {}, {}  # seen: output axiom -> its first input text
     dropped = [m for m in removed if 'repeated' in m or 'tautology' in m]
     for line in lines:
         if line.startswith('Declaration('):
@@ -79,22 +87,23 @@ def main(name, new):
             elif new_line.count('(') == 1 and len(names) == 2 and names[0] == names[1]:
                 dropped.append(f'tautology after merging: {sources.get(line, line.strip())}')
                 continue
+            text = sources.get(line, line.strip())
             if new_line in seen:
-                dropped.append(f'repeated after merging: {sources.get(line, line.strip())}')
-                origin[new_line].append(sources.get(line, line.strip()))
+                dropped.append(f'repeated after merging: {text}')
+                origin.setdefault(new_line, [seen[new_line]]).append(text)
                 continue
-            seen.add(new_line)
+            seen[new_line] = text
             if new_line != line or line in sources:
-                origin[new_line] = [sources.get(line, line.strip())]
+                origin[new_line] = [text]
             line = new_line
         out.append(line)
 
     with open(f'{out_dir}{new}.owl', 'w') as f:
         f.writelines(out)
-    local = {}
-    for n in rep:
+    local = {}  # local name -> IRI, None if ambiguous in the ontology
+    for n in {n for a in lines for n in NAME.findall(a)}:
         k = re.split('[#/:]', n)[-1]
-        local[k] = rep[n] if k not in local else None
+        local[k] = n if k not in local else None
     for d in sorted(os.listdir(src_dir)):
         if d == 'sig' or d.startswith('sig_'):
             os.makedirs(out_dir + d, exist_ok=True)
@@ -106,10 +115,9 @@ def main(name, new):
                     tokens = []
                     for t in row.split():
                         bare = t.strip('<>')
-                        if bare in rep:  # full IRI
-                            t = t.replace(bare, rep[bare])
-                        elif local.get(bare):  # unique local name
-                            t = re.split('[#/:]', local[bare])[-1]
+                        iri = bare if bare in rep else local.get(bare)  # full IRI or unique local name
+                        if iri in rep:
+                            t = f'<{rep[iri]}>'  # full IRI: the representative's local name may be ambiguous
                         if t not in tokens:
                             tokens.append(t)
                     new_rows.append(' '.join(tokens))

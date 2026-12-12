@@ -68,10 +68,10 @@ The statistical results of the resulting pseudo-modules are saved in `record.csv
 
   ``python preprocess.py <name>``
 
-  It replaces every group of equivalent concept or role names by one representative, removes repeated axioms and tautologies, and writes `workspace/<name>_pre/` (the new ontology, the signatures with the names replaced, and `preprocess_map.json`, which lists the groups and the input axioms of every changed axiom). Then run ForMod on `<name>_pre`; its modules are subsets of the new ontology. GALEN (13 groups of equivalent roles) and SNOMED CT (equivalent concept names) need this step.
+  It replaces every group of equivalent concept or role names by one representative, removes repeated axioms and tautologies, and writes `workspace/<name>_pre/` (the new ontology, the signatures with the names replaced, and `preprocess_map.json`, which lists the groups and the input axioms of every changed axiom). Then run ForMod on `<name>_pre`; its modules are subsets of the new ontology. A name used both as a class and as a role cannot be merged. GALEN (13 groups of equivalent roles) and SNOMED CT (equivalent concept names) need this step.
 - Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Other axioms stop the run with a message naming them.
 - Axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
-- Prefixes, annotations, comments (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line. The module files list the axioms as they are written in the input file (an axiom over several lines on one line).
+- Prefixes, annotations, comments between axioms (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line. The module files list the axioms as they are written in the input file (an axiom over several lines on one line).
 - Signature files may use full IRIs (with or without `<>`) or local names, if these are unique.
 - After updating ForMod, rerun `--init` once: older caches are rejected.
 

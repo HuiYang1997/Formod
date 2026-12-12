@@ -574,7 +574,7 @@ class dominant_ini(trace_inference):
                         else:
                             self.subsumptions_direct[f_id] = {l_id}
                     elif row.startswith('EquivalentClasses(<') and row.count('(') == 1:
-                        group = [n for n in re.findall(r'<([^>]+)>', row) if not n.startswith('owl:')]
+                        group = [n for n in re.findall(r'<([^>]+)>', row) if not n.startswith(('owl:', 'http://www.w3.org/2002/07/owl#'))]
                         if len(group) > 1:
                             groups.append(group)
 

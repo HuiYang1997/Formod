@@ -755,6 +755,8 @@ def read_owl_lines(path, strict=True, sources=None, removed=None):  # strict=Fal
     # sources: dict filled with {returned line: original axiom text} for every axiom whose text was changed here
     # removed: list filled with the repeated / tautological axioms and role equivalences found (preprocess.py)
     import sys
+    from src.fix_flags import FIX
+    legacy, dup = not FIX and removed is None, 0  # FORMOD_FIX=none: no input checks, as before
 
     def open_parens(s):  # '(' minus ')' outside "literals" and <IRIs>; only called when the raw counts differ
         s = re.sub(r'"(?:[^"\\]|\\.)*"|<[^>]*>', '', s)
@@ -810,8 +812,9 @@ def read_owl_lines(path, strict=True, sources=None, removed=None):  # strict=Fal
             if _NON_EL.search(line) and _NON_EL.search(re.sub(r'<[^>]*>', '', line)):
                 skipped += 1
             elif line in seen:  # read once; ForMod requires none (strict)
+                dup += 1
                 prep.append(f'line {no}: repeated {line.strip()}')
-            elif line.count('<') == 2 and line.count('(') == 1 and _tautology(line):
+            elif not legacy and line.count('<') == 2 and line.count('(') == 1 and _tautology(line):
                 prep.append(f'line {no}: tautology {line.strip()}')
             elif line.startswith(('SubClassOf(', 'EquivalentClasses(')):
                 seen.add(line)
@@ -824,9 +827,9 @@ def read_owl_lines(path, strict=True, sources=None, removed=None):  # strict=Fal
             elif line.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty(', 'EquivalentObjectProperties(')):
                 names = re.findall(r'<[^>]*>', line)
                 chain = line.startswith('SubObjectPropertyOf(ObjectPropertyChain(')
-                if line.startswith('Equivalent'):
+                if line.startswith('Equivalent') and not legacy:
                     prep.append(f'line {no}: equivalent roles {line.strip()}')
-                elif chain and len(names) != 3:
+                elif line.startswith('Equivalent') or chain and len(names) != 3:
                     errors.append(f'line {no}: {line.strip()}')
                 elif not chain and line.startswith('Sub'):
                     inclusions.append(names)
@@ -846,17 +849,19 @@ def read_owl_lines(path, strict=True, sources=None, removed=None):  # strict=Fal
                          f'a filler on the left). Normalize the ontology first. ' + '; '.join(errors[:3]))
     if strict or removed is not None:
         prep += [f'equivalent roles {" == ".join(g)}' for g in _role_cycles(inclusions)]
-        from src.fix_flags import FIX  # FORMOD_FIX=none: no input checks, as before
         if removed is not None:
             removed += prep
-        elif prep and FIX:
+        elif prep and not legacy:
             name = _os.path.splitext(_os.path.basename(path))[0]
             raise ValueError(f'{path}: ForMod requires an ontology without repeated axioms, tautologies (X <= X) and '
                              f'equivalent concept or role names; found {len(prep)}: ' + '; '.join(prep[:3]) +
                              f'. Run `python preprocess.py {name}` first (it merges equivalent names and removes these).')
-    if skipped and _os.path.normpath(path) not in _warned:  # once per file (both readers use this function)
+    if (skipped or legacy and dup) and _os.path.normpath(path) not in _warned:  # once per file (both readers)
         _warned.add(_os.path.normpath(path))
-        sys.stderr.write(f'WARNING: {path}: {skipped} axiom(s) outside EL/EL+ ignored\n')
+        if skipped:
+            sys.stderr.write(f'WARNING: {path}: {skipped} axiom(s) outside EL/EL+ ignored\n')
+        if legacy and dup:
+            sys.stderr.write(f'WARNING: {path}: {dup} repeated axiom(s) ignored\n')
     logical = [a for a in axioms if a.startswith(('SubClassOf(', 'EquivalentClasses(', 'SubObjectPropertyOf(',
                                                   'TransitiveObjectProperty('))]
     if not set(re.findall(r'<([^>]*)>', ''.join(logical))) <= declared:  # some names lack a declaration
