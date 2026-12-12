@@ -4,10 +4,10 @@ This is a prototype implementation of the algorithm ForMod.
 
 ## Prerequisites: ontology data
 
-To use this code, put the ontology in the directory `workspace`. For example, assume the ontology is `test.owl`. We require that:
+To use this code, put the ontology in its own directory under `workspace`. For example, for the ontology `test`:
 
-1. `test.owl` is of FSS format, and there is a copy `test.krss.owl` of KRSS format;
-2. there is a classification result of direct subsumptions of `test.owl` saved in the path `workspace/test/data_preprocess`.
+1. `workspace/test/test.owl` is in OWL functional syntax (no KRSS copy is needed);
+2. `workspace/test/data_preprocess/subsumption_direct_terminology.owl` holds the direct subsumptions of `test.owl` computed by ELK (if the file is missing, it is generated with the bundled ELK).
 
 ## Step 1: generate the Horn clauses
 
@@ -62,10 +62,17 @@ For convenience, a Docker image of the resolution algorithm is also available:
 
 The statistical results of the resulting pseudo-modules are saved in `record.csv`.
 
+## Input
+
+- One axiom per line is not required: prefixes, annotations, missing declarations and axioms over several lines are handled.
+- Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Other axioms stop the run with a message naming them.
+- Axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
+- Equivalent concept names are handled through the `EquivalentClasses` rows of the taxonomy file.
+
 ## Run options
 
 - `python ForMod.py <name> <start> <end>` processes only the signatures `sig/<k>` with `start <= k < end`.
-- `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `FORMOD_FIX=none` gives the previous behaviour, a comma list (e.g. `terminal,loop`) only the listed repairs; tag names are in `src/fix_flags.py`. The optional `eqtax` (merge equivalent names) is off unless listed.
+- `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `FORMOD_FIX=none` gives the previous behaviour, a comma list (e.g. `terminal,loop`) only the listed repairs; tag names are in `src/fix_flags.py`. `eqtax` (merge equivalent names) is used automatically when the taxonomy has `EquivalentClasses` rows.
 - `FORMOD_TIMEOUT`: time limit per signature in seconds (default 60).
 - `FORMOD_RUN_DIR`: directory for the per-signature results (default: the workspace), so several runs can share one `--init` cache.
 - `FORMOD_ELK_JAVA_OPTS`, `FORMOD_NUMJUST_JAVA_OPTS`: JVM options for the ELK and helper calls, e.g. `-Xmx8g`.
