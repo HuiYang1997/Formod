@@ -721,6 +721,8 @@ def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (
     expand, buf, skipped, kind, reorder = None, '', 0, 0, False  # kind: last role axiom, 1 inclusion, 2 chain
     with open(path, encoding='utf-8-sig') as f:  # strips a BOM; CRLF is translated by Python
         for no, line in enumerate(f, 1):
+            if (' #' in line or '\t#' in line) and line[0] != '#':  # inline comments, except inside literals and IRIs
+                line = re.sub(r'"(?:[^"\\]|\\.)*"|<[^>]*>|#.*', lambda m: '' if m[0][0] == '#' else m[0], line)
             if buf or line[:1] in (' ', '\t'):
                 line = line.strip() + '\n'
             if buf:  # continuation of an axiom spread over several lines
