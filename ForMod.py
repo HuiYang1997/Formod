@@ -276,6 +276,7 @@ class dominant_ini(trace_inference):
         mem_before = process.memory_info().rss / 1024 / 1024  # MB
         
         self.ontology = Ontology(self.name_ontology + '.owl', self.path, True, ind_form=False)
+        self.duplicates = self.ontology.duplicates
         
         # Track memory after ontology loading
         mem_after_ontology = process.memory_info().rss / 1024 / 1024  # MB
@@ -316,6 +317,13 @@ class dominant_ini(trace_inference):
             if self.verbose:
                 self.logger.info(f"non terminology concept: {len(self.H.concept_non_terminology)}")
         
+        if "chainid" in FIX:  # FIX(chainid): map the chain labels c<k> to the source axiom (they were never exported)
+            for (r, s, t), label in self.trs2id.items():
+                source = self.dic_tr_s_original[t, r]
+                if not isinstance(source, dict):
+                    raise ValueError("Missing chain provenance. Rerun --init --el-plus.")
+                self.indE2id_original_axiom[label] = source[s]
+
         # Initialize EL+ extension only if el_plus_mode is enabled
         # Role axiom check is done inside initialize_el_plus during data loading
         if self.el_plus_mode:
@@ -697,13 +705,6 @@ class dominant_ini(trace_inference):
         self.role_inclusion_axioms = {}  # (r1, r2) -> "SubObjectPropertyOf(<r1> <r2>)"
         self.role_chain_axioms = {}      # (t, r, s) -> "SubObjectPropertyOf(ObjectPropertyChain(<r> <s>) <t>)"
         self.role_tuple_to_str = {}      # Combined mapping for trace_inference compatibility
-        if "chainid" in FIX:  # FIX(chainid): map the chain labels c<k> to the source axiom (they were never exported)
-            for (r, s, t), label in self.trs2id.items():
-                source = self.dic_tr_s_original[t, r]
-                if not isinstance(source, dict):
-                    raise ValueError("Missing chain provenance. Rerun --init --el-plus.")
-                self.indE2id_original_axiom[label] = source[s]
-
         self.role_axiom_str2id = copy.deepcopy(self.ontology.axioms_RI)
         self.role_axiom_str2id.update(self.ontology.axioms_RC)
         
@@ -2049,7 +2050,7 @@ class dominant_ini(trace_inference):
         
         with open(f'{query_file}/approximate_module.txt', 'w') as f_o:
             # f_o.write(f"Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\nOntology(\n")
-            if self.el_plus_mode:
+            if self.el_plus_mode or "chainid" in FIX:
                 self.ontology.axioms.update(self.ontology.axioms_RI)
                 self.ontology.axioms.update(self.ontology.axioms_RC)
 

@@ -759,10 +759,6 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
                 old = None
                 while old != line:
                     old, line = line, re.sub(r'Annotation\((?:[^()"]|"(?:[^"\\]|\\.)*")*\)\s*', '', line)
-                if sources is not None:  # the export leaves annotations out, as before
-                    old = None
-                    while old != src:
-                        old, src = src, re.sub(r'Annotation\((?:[^()"]|"(?:[^"\\]|\\.)*")*\)\s*', '', src)
             if line.startswith(('Declaration(', 'Annotation', 'Import(')) or line.strip() == ')':
                 if line.startswith('Declaration(') and '<' in line:  # one entity per declaration
                     declared.add(line[line.index('<') + 1:line.index('>')])
@@ -787,7 +783,7 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
                     new = [f'SubObjectPropertyOf({names[0]} {names[1]})\n', f'SubObjectPropertyOf({names[1]} {names[0]})\n']
                 elif line.startswith('Equivalent') or (chain and len(names) != 3):
                     errors.append(f'line {no}: {line.strip()}')
-                reorder = reorder or kind > 1 and not chain
+                reorder = reorder or line.startswith('TransitiveObjectProperty(') or kind > 1 and not chain
                 kind = 2 if chain else 1
                 axioms += new
                 if sources is not None and (len(new) > 1 or line.strip() != src):
@@ -811,6 +807,6 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
         tail.insert(0, axioms.pop())
     if reorder:  # ForMod numbers class axioms, then role inclusions, then chains: move role axioms behind
         role = lambda a: a.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty('))
-        axioms = [a for a in axioms if not role(a)] + sorted((a for a in axioms if role(a)), key=lambda a: a.startswith('SubObjectPropertyOf(ObjectPropertyChain('))
+        axioms = [a for a in axioms if not role(a)] + sorted((a for a in axioms if role(a)), key=lambda a: 2 if a.startswith('TransitiveObjectProperty(') else a.startswith('SubObjectPropertyOf(ObjectPropertyChain('))
     decl = [f'Declaration({t}(<{n}>))\n' for n, t in used.items() if n not in declared]
     return head + decl + axioms + tail
