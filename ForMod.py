@@ -276,7 +276,6 @@ class dominant_ini(trace_inference):
         mem_before = process.memory_info().rss / 1024 / 1024  # MB
         
         self.ontology = Ontology(self.name_ontology + '.owl', self.path, True, ind_form=False)
-        self.duplicates = self.ontology.duplicates
         
         # Track memory after ontology loading
         mem_after_ontology = process.memory_info().rss / 1024 / 1024  # MB
@@ -2054,18 +2053,12 @@ class dominant_ini(trace_inference):
                 self.ontology.axioms.update(self.ontology.axioms_RI)
                 self.ontology.axioms.update(self.ontology.axioms_RC)
 
-            source, written = getattr(self.ontology, 'id_source', {}), set()
+            source = getattr(self.ontology, 'id_source', {})
             for axiom in self.ontology.axioms:
                 ind_a = self.ontology.axioms[axiom]
                 if ind_a in self.rules2id and str(self.rules2id[ind_a]) in self.answer_literals:
-                    # INPUT: an axiom the reader rewrote (prefixes, several lines, r == s split) is written as in the file
-                    text = source.get(ind_a)
-                    if text is None:
-                        text = trans_back(axiom)
-                    elif text in written:  # both halves of a split axiom: write it once
-                        continue
-                    written.add(text)
-                    line = str(self.rules2id[ind_a]) + ": " + text
+                    # INPUT: an axiom the reader rewrote (prefixes, several lines) is written as in the file
+                    line = str(self.rules2id[ind_a]) + ": " + (source.get(ind_a) or trans_back(axiom))
                     f_o.write(line+ "\n")
                     self.n_module_axioms += 1  # FIX: count the axioms actually written (formod_status.csv)
                     print(line)

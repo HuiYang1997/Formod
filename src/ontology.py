@@ -49,7 +49,6 @@ class Ontology:
 
     def load_ontology(self):
         path = self.path + self.name_ontology
-        self.duplicates, split = {}, {}
         self.sources, self.id_source = {}, {}  # INPUT: original text of the axioms the reader changed
         if self.normalized_flag:  # INPUT: tolerant reader (same lines as the normalizer sees)
             data = read_owl_lines(path, sources=self.sources)
@@ -63,10 +62,6 @@ class Ontology:
             self.renew(self.delete_Annotation(line))
             if self.num_axiom > n and (line in self.sources or 'owl:' in line):  # INPUT: export the original text
                 self.id_source[n] = self.sources.get(line) or line.strip()  # (renew rewrites owl:Thing as <owl:Thing>)
-                if self.id_source[n].startswith('EquivalentObjectProperties('):
-                    first = split.setdefault(self.id_source[n], n)
-                    if first != n:
-                        self.duplicates[n] = first
 
     def index_concepts_and_relation(self, line):
         if '(' not in line or 'Assertion(' in line:
@@ -137,11 +132,6 @@ class Ontology:
         else:
             return line
 
-    def record(self, table, axiom):
-        first = table.setdefault(axiom, self.num_axiom)
-        if first != self.num_axiom:
-            self.duplicates[self.num_axiom] = first
-
     def renew(self, line):
         if '(' not in line or '<' not in line or 'Assertion(' in line:
             return
@@ -192,7 +182,7 @@ class Ontology:
             if 'ObjectPropert' in axiom_without_role_concepts(line):  # to include two cases "Property" or "Properties"
                 if line.startswith('SubObjectPropertyOf(ObjectPropertyChain('):
                     assert line[0] != 'E'
-                    self.record(self.axioms_RC, line[:-1])
+                    self.axioms_RC[line[:-1]] = self.num_axiom
                 else:
                     if line[:16] == 'TransitiveObject':
                         role_name = line.split('<', 1)[1].split('>', 1)[0]
@@ -208,7 +198,7 @@ class Ontology:
                     else:
                         line = line.replace('owl:topObjectProperty', '<owl:topObjectProperty>') \
                             .replace('owl:bottomObjectProperty', '<owl:bottomObjectProperty>')
-                        self.record(self.axioms_RI, self.axiom_ind_form(line[:-1]))
+                        self.axioms_RI[self.axiom_ind_form(line[:-1])] = self.num_axiom
             else:
                 line_other_form = line.replace('SubClassOf(', '(implies ').replace('EquivalentClasses(', '(equivalent ') \
                     .replace('ObjectSomeValuesFrom(', '(some ').replace('ObjectIntersectionOf(', '(and ') \
@@ -218,7 +208,7 @@ class Ontology:
                     .replace('owl:bottomObjectProperty', '<owl:bottomObjectProperty>')
 
                 line_other_form = self.axiom_ind_form(transform_ObjectComplementOf(line_other_form))
-                self.record(self.axioms, line_other_form[:-1])
+                self.axioms[line_other_form[:-1]] = self.num_axiom
             self.num_axiom += 1
 
     # find all the existing definition (equivalence ... ) avoid to add this defi again when normalize the ontology.

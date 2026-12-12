@@ -68,6 +68,7 @@ The statistical results of the resulting pseudo-modules are saved in `record.csv
 - The module files list the axioms as they are written in the input file (an axiom over several lines on one line).
 - Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Other axioms stop the run with a message naming them.
 - Axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
+- An axiom written more than once is read once (with a warning). `EquivalentObjectProperties` is not supported (the run stops): write it as two `SubObjectPropertyOf` axioms.
 - Equivalent concept names are handled through the `EquivalentClasses` rows of the taxonomy file.
 - Signature files may use full IRIs (with or without `<>`) or local names, if these are unique.
 - After updating ForMod, rerun `--init` once: older caches are rejected.

@@ -26,7 +26,6 @@ class clause():
 
 class trace_inference():
     def __init__(self, path_ontology, name_ontology, initialize=False):
-        self.duplicates = {}
         self.name_ontology = name_ontology
         self.path_ontology = path_ontology
         start_time = time.time()
@@ -574,7 +573,7 @@ class trace_inference():
                 assert isinstance(ki, dict)
             k = [str(ki) for ki in k_orginal]
         else:
-            k = self.duplicates.get(k_orginal, k_orginal) if self.duplicates else k_orginal
+            k = k_orginal
 
         if k not in self.rules2id:
             self.rules2id[k] = str(self.count_id)

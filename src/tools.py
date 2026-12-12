@@ -719,6 +719,7 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
         s = re.sub(r'"(?:[^"\\]|\\.)*"|<[^>]*>', '', s)
         return s.count('(') - s.count(')')
     head, axioms, errors, prefixes, declared, used = [], [], [], {}, set(), {}
+    seen, dup = set(), 0  # an axiom written twice is read once
     expand, buf, skipped, kind, reorder = None, '', 0, 0, False  # kind: last role axiom, 1 inclusion, 2 chain
     with open(path, encoding='utf-8-sig') as f:  # strips a BOM; CRLF is translated by Python
         for no, line in enumerate(f, 1):
@@ -767,7 +768,10 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
                 continue
             if _NON_EL.search(line) and _NON_EL.search(re.sub(r'<[^>]*>', '', line)):
                 skipped += 1
+            elif line in seen:
+                dup += 1
             elif line.startswith(('SubClassOf(', 'EquivalentClasses(')):
+                seen.add(line)
                 if _not_normal(line):
                     errors.append(f'line {no}: {line.strip()}')
                 axioms.append(line)
@@ -777,17 +781,14 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
             elif line.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty(', 'EquivalentObjectProperties(')):
                 names = re.findall(r'<[^>]*>', line)
                 chain = line.startswith('SubObjectPropertyOf(ObjectPropertyChain(')
-                new = [line]
-                if line.startswith('Equivalent') and len(names) == 2:  # r == s: two role inclusions
-                    new = [f'SubObjectPropertyOf({names[0]} {names[1]})\n', f'SubObjectPropertyOf({names[1]} {names[0]})\n']
-                elif line.startswith('Equivalent') or (chain and len(names) != 3):
+                if line.startswith('Equivalent') or (chain and len(names) != 3):  # write r == s as two inclusions
                     errors.append(f'line {no}: {line.strip()}')
                 reorder = reorder or line.startswith('TransitiveObjectProperty(') or kind > 1 and not chain
                 kind = 2 if chain else 1
-                axioms += new
-                if sources is not None and (len(new) > 1 or line.strip() != src):
-                    for a in new:
-                        sources.setdefault(a, src)
+                seen.add(line)
+                axioms.append(line)
+                if sources is not None and line.strip() != src:
+                    sources.setdefault(line, src)
             else:
                 skipped += 1
     if buf:
@@ -795,10 +796,13 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
     if errors and strict:
         raise ValueError(f'{path}: {len(errors)} axiom(s) not in the form ForMod reads (EL normal form: at most one '
                          f'ObjectSomeValuesFrom/ObjectIntersectionOf per axiom, binary role chains, owl:Thing not as '
-                         f'a filler on the left). Normalize the ontology first. ' + '; '.join(errors[:3]))
-    if skipped and _os.path.normpath(path) not in _warned:  # once per file (both readers use this function)
+                         f'a filler on the left; r == s as two SubObjectPropertyOf). Normalize the ontology first. ' + '; '.join(errors[:3]))
+    if (skipped or dup) and _os.path.normpath(path) not in _warned:  # once per file (both readers use this function)
         _warned.add(_os.path.normpath(path))
-        sys.stderr.write(f'WARNING: {path}: {skipped} axiom(s) outside EL/EL+ ignored\n')
+        if skipped:
+            sys.stderr.write(f'WARNING: {path}: {skipped} axiom(s) outside EL/EL+ ignored\n')
+        if dup:
+            sys.stderr.write(f'WARNING: {path}: {dup} repeated axiom(s) ignored\n')
     logical = [a for a in axioms if a.startswith(('SubClassOf(', 'EquivalentClasses(', 'SubObjectPropertyOf(',
                                                   'TransitiveObjectProperty('))]
     if not set(re.findall(r'<([^>]*)>', ''.join(logical))) <= declared:  # some names lack a declaration
