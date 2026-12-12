@@ -64,11 +64,11 @@ The statistical results of the resulting pseudo-modules are saved in `record.csv
 
 ## Input
 
-- The ontology must not contain equivalent concept names (as found by the ELK classification), equivalent roles (`EquivalentObjectProperties`, or roles that include each other), repeated axioms or tautologies such as `SubClassOf(A A)`. ForMod stops with a message if it finds one. To prepare such an ontology, run
+- The ontology must not contain equivalent concept names (as found by the ELK classification; a supplied taxonomy file must be ELK's output for the same ontology, with its `EquivalentClasses` rows), equivalent roles (`EquivalentObjectProperties`, or roles that include each other), repeated axioms or tautologies such as `SubClassOf(A A)`. ForMod stops with a message if it finds one. To prepare such an ontology, run
 
   ``python preprocess.py <name>``
 
-  It replaces every group of equivalent concept or role names by one representative, removes repeated axioms and tautologies, and writes `workspace/<name>_pre/` (the new ontology, the signatures with the names replaced, and `preprocess_map.json`, which lists the groups and the input axioms of every changed axiom). Then run ForMod on `<name>_pre`; its modules are subsets of the new ontology. A name used both as a class and as a role cannot be merged; unsatisfiable named classes (equivalent to `owl:Nothing`) are not supported. GALEN (13 groups of equivalent roles) and SNOMED CT (equivalent concept names) need this step.
+  It replaces every group of equivalent concept or role names by one representative, removes repeated axioms and tautologies, and writes `workspace/<name>_pre/` (the new ontology, the signatures with the names replaced, and `preprocess_map.json`, which lists the groups and the input axioms of every changed axiom). Then run ForMod on `<name>_pre`; its modules are subsets of the new ontology. A name used both as a class and as a role cannot be merged; unsatisfiable named classes (equivalent to `owl:Nothing`) are not supported. GALEN and SNOMED CT need this step (`preprocess.py` classifies the ontology with the bundled ELK itself).
 - Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Other axioms stop the run with a message naming them.
 - Axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
 - Prefixes, annotations, comments between axioms (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line. The module files list the axioms as they are written in the input file (an axiom over several lines on one line).
