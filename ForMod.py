@@ -32,6 +32,7 @@ import threading
 import csv
 import json
 import shutil
+import subprocess
 import hashlib
 import traceback
 import builtins
@@ -1181,7 +1182,7 @@ class dominant_ini(trace_inference):
             os.remove(path_result)
         # FIX: optional JVM options for the helper JVM (env FORMOD_NUMJUST_JAVA_OPTS, e.g. -Xmx2g); default: none, as before.
         java_numjust = f"java {os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', '')} -jar pakages/numjust/numOfJust.jar {path_owl} {path_sub} {path_result}"
-        command = f"{java_numjust} | grep '^[0-9]*$' | tail -n 1 > /dev/null"
+        command = f"{java_numjust} > {os.devnull}"  # its standard output is not used
         if queries:
             os.system(command)
         else:  # FIX: no pair to check; the helper would throw ArrayIndexOutOfBoundsException on the empty query file
@@ -1193,7 +1194,8 @@ class dominant_ini(trace_inference):
                 break
             say(f'WARNING: numOfJust wrote no {path_result}; retry {attempt} with full output', flush=True)
             time.sleep(attempt)
-            os.system(f"{java_numjust} 2>&1 | tail -n 30")
+            shown = subprocess.run(java_numjust, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            print('\n'.join(shown.stdout.splitlines()[-30:]), flush=True)
         # onto = ol.get_ontology(path_owl).load()
         # print(list(onto.classes()))
 
@@ -2437,6 +2439,8 @@ if __name__ == "__main__":
     # hash seed. Pin the hash seed (default 0, override by exporting PYTHONHASHSEED) so that runs are reproducible.
     if os.environ.get('PYTHONHASHSEED') is None:
         os.environ['PYTHONHASHSEED'] = '0'
+        if os.name == 'nt':  # Windows: execv starts a new process and returns at once; wait for it instead
+            sys.exit(subprocess.call([sys.executable] + sys.argv))
         os.execv(sys.executable, [sys.executable] + sys.argv)
 
     # usage: python ForMod.py <ont> [start end] [--init] [--el-plus]

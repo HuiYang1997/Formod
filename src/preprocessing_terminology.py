@@ -9,6 +9,7 @@ import pickle
 import random
 from itertools import product
 import os
+import shutil
 
 
 class initializing():
@@ -137,7 +138,7 @@ class initializing():
 
             f.write(')')
 
-        os.system(f"cp {self.path}data_preprocess/terminology.owl pakages/elk-tools/{self.name_ontology}_terminology.owl")
+        shutil.copyfile(f"{self.path}data_preprocess/terminology.owl", f"pakages/elk-tools/{self.name_ontology}_terminology.owl")
 
         with open(self.path + 'data_preprocess/terminology_krss.owl', 'w') as f1:
             for a in self.axioms_remain:

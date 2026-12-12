@@ -28,6 +28,7 @@ SAT_JAR = os.path.join(HERE, 'pakages', 'cnf_to_module', 'cnf_to_module_tool.jar
 
 def formod(name, *args, run_dir=None):
     env = dict(os.environ, **({'FORMOD_RUN_DIR': run_dir} if run_dir else {}))
+    env.setdefault('PYTHONHASHSEED', '0')  # as ForMod.py pins it; it then need not restart itself
     return subprocess.run([sys.executable, 'ForMod.py', name, *args], cwd=HERE, env=env).returncode
 
 
