@@ -1206,11 +1206,7 @@ class dominant_ini(trace_inference):
         if os.path.exists(path_result):
             os.remove(path_result)
         # FIX: optional JVM options for the helper JVM (env FORMOD_NUMJUST_JAVA_OPTS, e.g. -Xmx2g); default: none, as before.
-        raw_opts = os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', '')
-        # Preserve quoted spans. Elsewhere an apostrophe in a path (O'Brien) is literal.
-        raw_opts = re.sub(r"""("[^"]*"|(?:^|[\s=])'[^']*')|(?<=[^\s=])'""",
-                          lambda match: match[1] or "\"'\"", raw_opts)
-        opts = shlex.shlex(raw_opts, posix=True)
+        opts = shlex.shlex(os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', ''), posix=True)  # quote a path with ' in "..."
         opts.whitespace_split = True
         opts.commenters = opts.escape = ''  # quoted values, literal Windows paths, no shell
         java_numjust = ['java', *opts,

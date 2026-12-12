@@ -4,7 +4,7 @@ This is a prototype implementation of the algorithm ForMod. Given an EL or EL+ o
 
 ## Requirements
 
-- Python 3 with `pip install halp tqdm line_profiler func_timeout` (`psutil` is optional);
+- Python 3 with `pip install halp tqdm line_profiler func_timeout psutil` (without `psutil` a timeout stops only the `java` process ForMod started; where `java` is a launcher, as Oracle's on Windows, the JVM it starts can then keep running);
 - Java 17 or later (ELK and the SAT tool are bundled in `pakages/`).
 
 Run all commands from the repository root.
