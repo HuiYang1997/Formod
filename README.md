@@ -20,7 +20,7 @@ python run.py path/to/signature.txt
 python run.py path/to/signatures/
 ```
 
-A run uses the ontology of the last `init`; `--ontology <name>` selects another initialised one, `--out <dir>` sets the output folder (default `workspace/<name>/results/<signature or folder>_<time>/`). Example with the bundled ontology:
+`init` names the ontology after its file (`--name <name>` sets another name; with `--preprocess` the name gets `_pre`). A run takes the files directly in the folder (not in subfolders) and uses the ontology of the last successful `init`; `--ontology <name>` selects another initialised one, `--out <dir>` sets the output folder (default `workspace/<name>/results/<signature or folder>_<time>/`). Example with the bundled ontology:
 
 ```bash
 python run.py init workspace/test/test.owl
@@ -29,15 +29,15 @@ python run.py workspace/test/sig
 
 ## Output
 
-For each signature file `<s>` the output folder contains `<s>/module.owl`, the module computed by ForMod in OWL functional syntax, and `<s>/minimal_modules.txt`, the pseudo-minimal modules found in it by the SAT step (smallest first). `summary.csv` lists, per signature, the status, the module size, the number of pseudo-minimal modules, the state of the SAT step (`timeout` if not all were found within the time limit) and the time.
+For each signature file `<s>` the output folder contains `<s>/module.owl`, the module computed by ForMod in OWL functional syntax, and `<s>/minimal_modules.txt`, the pseudo-minimal modules found in it by the SAT step (smallest first). `summary.csv` lists, per signature, the status, the module size, the number of pseudo-minimal modules, the state of the SAT step (`timeout` if not all were found within the time limit) and the time of the module computation. `run.py` exits with code 1 if a signature failed.
 
 ## Input
 
 **Signature file:** two lines, the concept names on the first and the role names on the second (either may be empty), separated by spaces. Names are full IRIs (with or without `<>`) or local names, if these are unique in the ontology.
 
 **Ontology:** OWL functional syntax.
-- Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Other axioms stop `init` with a message naming them; axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
-- Prefixes, annotations, comments between axioms (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line. Modules list the axioms as they are written in the input file.
+- Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Use `--el-plus` whenever the ontology has role inclusions or chains; in this mode role names must not contain `+` or `-`. Other axioms stop `init` with a message naming them; axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
+- Prefixes, annotations, comments between axioms (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line. Modules list the axioms as they are written in the input file (an axiom over several lines on one line).
 - The ontology must not contain equivalent concept names (as found by ELK), equivalent roles (`EquivalentObjectProperties`, or roles that include each other), repeated axioms or tautologies such as `SubClassOf(A A)`; unsatisfiable named classes are not supported. `init` stops if it finds one. With `--preprocess`, `init` first replaces every group of equivalent concept or role names by one representative and removes repeated axioms and tautologies (`preprocess.py`). The modules are then subsets of this preprocessed ontology, `workspace/<name>_pre/<name>_pre.owl`; signatures are mapped automatically, and `workspace/<name>_pre/preprocess_map.json` lists the groups and the input axioms of every changed axiom. A name used both as a class and as a role cannot be merged. GALEN and SNOMED CT need `--preprocess`.
 
 ## Options
@@ -45,7 +45,7 @@ For each signature file `<s>` the output folder contains `<s>/module.owl`, the m
 Environment variables:
 - `FORMOD_TIMEOUT`: time limit in seconds per signature, for the module and for the SAT step each (default 60).
 - `FORMOD_ELK_JAVA_OPTS`, `FORMOD_NUMJUST_JAVA_OPTS`, `FORMOD_SAT_JAVA_OPTS`: JVM options, e.g. `-Xmx8g`.
-- `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `none` gives the previous behaviour (no input checks), a comma list only the listed repairs (tags in `src/fix_flags.py`); `all,eqtax` accepts equivalent concept names without preprocessing (merged in the taxonomy).
+- `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `none` gives the previous behaviour (without the checks for equivalent names, repeats and tautologies), a comma list only the listed repairs (tags in `src/fix_flags.py`); `all,eqtax` accepts equivalent concept names without preprocessing (merged in the taxonomy).
 - `FORMOD_NO_TERM_OPT=1` switches off the optimisation for acyclic terminologies; `FORMOD_DEBUG=1` prints debugging output; `FORMOD_KEEP=1` keeps the intermediate files of a run (`.formod/` in the output folder, with the Horn clauses `encoding.*` per signature).
 
 `init` must be repeated when the ontology file changes or ForMod is updated (older caches are rejected). `PYTHONHASHSEED` is pinned to `0` (unless set), so repeated runs give the same modules.

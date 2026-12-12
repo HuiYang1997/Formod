@@ -32,9 +32,18 @@ def formod(name, *args, run_dir=None):
 
 def init(owl, el_plus, pre, name=None):
     name = name or os.path.splitext(os.path.basename(owl))[0]
-    target = os.path.join(HERE, 'workspace', name, name + '.owl')
-    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if not re.fullmatch(r'[\w.-]+', name):
+        sys.exit(f'ontology name {name!r}: use letters, digits, ".", "-", "_" (or give --name)')
+    if os.path.exists(LAST):
+        os.remove(LAST)  # a failed init leaves no ontology selected
+    d = os.path.join(HERE, 'workspace', name)
+    target = os.path.join(d, name + '.owl')
+    os.makedirs(d, exist_ok=True)
     if not os.path.exists(target) or not os.path.samefile(owl, target):
+        if not os.path.exists(target) or open(owl, 'rb').read() != open(target, 'rb').read():
+            for old in ('data_preprocess/subsumption_direct_terminology.owl', 'preprocess_map.json'):
+                if os.path.exists(os.path.join(d, old)):  # belongs to the file replaced here
+                    os.replace(os.path.join(d, old), os.path.join(d, old) + '.old')
         shutil.copyfile(owl, target)
     if pre:
         if subprocess.run([sys.executable, 'preprocess.py', name], cwd=HERE).returncode:
@@ -78,8 +87,12 @@ def run(target, name, out):
     if not files:
         sys.exit(f'no signature file in {target}')
     print(f'ontology {name} ({"EL+" if el_plus else "EL"}), {len(files)} signature(s)', flush=True)
-    label = os.path.basename(os.path.normpath(target)) + time.strftime('_%Y%m%d-%H%M%S')
+    label = re.sub(r'[^\w.-]', '_', os.path.basename(os.path.normpath(target))) + time.strftime('_%Y%m%d-%H%M%S')
     out = os.path.abspath(out or os.path.join(HERE, 'workspace', name, 'results', label))
+    if os.path.exists(out) and os.listdir(out):
+        sys.exit(f'output folder {out} is not empty')
+    if ' ' in out:
+        sys.exit(f'output folder {out}: no spaces, please (use --out)')
     work = os.path.join(out, '.formod')
     os.makedirs(os.path.join(work, 'sig'))
     mapper = signature_mapper(name)
@@ -88,15 +101,16 @@ def run(target, name, out):
             text = f.read()
         with open(os.path.join(work, 'sig', str(k)), 'w') as f:
             f.write(mapper(text))
-    formod(name, *(['--el-plus'] if el_plus else []), run_dir=work)
+    if formod(name, *(['--el-plus'] if el_plus else []), run_dir=work):
+        sys.exit(f'ForMod failed (see the messages above); intermediate files in {work}')
 
     with open(os.path.join(HERE, 'workspace', name, name + '.owl'), encoding='utf-8-sig') as f:
-        prefixes = [l for l in f if l.startswith('Prefix(')]
+        prefixes = [' '.join(p.split()) + '\n' for p in re.findall(r'Prefix\(\s*[\w.-]*:\s*=\s*<[^>]*>\s*\)', f.read())]
     status = {}
     if os.path.exists(os.path.join(work, 'formod_status.csv')):
         with open(os.path.join(work, 'formod_status.csv'), newline='') as f:
             status = {r['k']: r for r in csv.DictReader(f)}
-    timeout = int(os.environ.get('FORMOD_TIMEOUT', '60')) * 1000
+    timeout = max(1, round(float(os.environ.get('FORMOD_TIMEOUT', '60')) * 1000))
     rows = []
     for k, path in enumerate(files):
         sig = os.path.basename(path)
@@ -117,22 +131,25 @@ def run(target, name, out):
                                     '--cnf-folder', q, '--output-dir', sat_dir, '--query-id', '0',
                                     '--timeout-ms', str(timeout), '--selection', 'THRESHOLD'],
                                    capture_output=True, text=True)
-                listing = os.path.join(sat_dir, 'module_list.txt')
-                if p.returncode == 0 and os.path.exists(listing):
+                listing, record = os.path.join(sat_dir, 'module_list.txt'), os.path.join(sat_dir, 'record.csv')
+                if os.path.exists(listing):
                     with open(listing) as f:
-                        minimal = [l.split(': ', 1)[1] if l.startswith('  ') else l for l in f.read().splitlines()
-                                   if l.startswith(('Justification', '  '))]
-                    n_min = sum(l.startswith('Justification') for l in minimal)
+                        for l in f.read().splitlines():
+                            if l.startswith('Justification'):  # header: Justification i | query=0 | size=n
+                                minimal.append(re.sub(r'^Justification (\d+) \| query=\S+ \|', r'Module \1 |', l))
+                            elif l.startswith('  '):
+                                minimal.append(l.split(': ', 1)[1])
+                    n_min = sum(l.startswith('Module ') for l in minimal)
+                timed_out = os.path.exists(record) and 'TRUE' in open(record).read().split('\n')[1].split(',')[1:2][0]
+                if timed_out:
+                    sat = 'timeout (modules found so far)' if n_min else 'timeout (none found)'
+                elif p.returncode == 0 and os.path.exists(listing):
                     sat = 'ok'
-                    with open(os.path.join(sat_dir, 'record.csv')) as f:
-                        if 'TRUE' in f.read().split('\n')[1].split(',')[1]:
-                            sat = 'timeout (modules found so far)'
                 else:
                     sat = 'error: ' + (p.stderr.strip().splitlines() or ['no output'])[-1][:200]
             if minimal or not module:
                 with open(os.path.join(d, 'minimal_modules.txt'), 'w') as f:
-                    f.write('\n'.join(m.replace('Justification', 'Module').replace(' query=0 |', '') for m in minimal) + '\n'
-                            if module else 'Module 1 | size=0\n')
+                    f.write('\n'.join(minimal) + '\n' if module else 'Module 1 | size=0\n')
         rows.append({'signature': sig, 'status': r['status'], 'module_size': len(module) if r['status'] == 'ok' else '',
                      'pseudo_minimal_modules': n_min, 'sat_step': sat, 'time_s': r.get('time_total_s', ''),
                      'message': r.get('message', '')})
@@ -142,19 +159,30 @@ def run(target, name, out):
         w.writerows(rows)
     if not os.environ.get('FORMOD_KEEP'):
         shutil.rmtree(work)
-    print(f'{sum(r["status"] == "ok" for r in rows)}/{len(rows)} signature(s) done; results in {out}')
+    good = sum(r['status'] == 'ok' and r['sat_step'] == 'ok' for r in rows)
+    print(f'{good}/{len(rows)} signature(s) done completely; results in {out}')
+    if good < len(rows):
+        sys.exit(1)
 
 
 if __name__ == '__main__':
     args, opts = [], {}
     it = iter(sys.argv[1:])
     for a in it:
-        if a in ('--ontology', '--out', '--name'):
+        if '=' in a and a.startswith('--'):
+            a, v = a.split('=', 1)
+            opts[a] = v
+        elif a in ('--ontology', '--out', '--name'):
             opts[a] = next(it, None)
+            if opts[a] is None:
+                sys.exit(f'{a} needs a value')
         elif a.startswith('--'):
             opts[a] = True
         else:
             args.append(a)
+    unknown = set(opts) - {'--ontology', '--out', '--name', '--el-plus', '--preprocess'}
+    if unknown:
+        sys.exit(f'unknown option(s) {sorted(unknown)}\n' + __doc__)
     if len(args) == 2 and args[0] == 'init':
         init(args[1], '--el-plus' in opts, '--preprocess' in opts, opts.get('--name'))
     elif len(args) == 1 and os.path.exists(args[0]):
