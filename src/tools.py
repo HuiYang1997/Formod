@@ -726,11 +726,12 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
                 line = re.sub(r'"(?:[^"\\]|\\.)*"|<[^>]*>|#.*', lambda m: '' if m[0][0] == '#' else m[0], line)
             if buf or line[:1] in (' ', '\t'):
                 line = line.strip() + '\n'
-            if not buf:
+            if not buf and sources is not None:
                 src = line.strip()  # original text of the axiom (for the export), joined over its lines
             if buf:  # continuation of an axiom spread over several lines
                 buf = buf[:-1] + ' ' + line if line.strip() else buf
-                src += ' ' + line.strip() if line.strip() else ''
+                if sources is not None and line.strip():
+                    src += ' ' + line.strip()
                 if open_parens(buf) > 0:
                     continue
                 line, buf = buf, ''
@@ -773,8 +774,6 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
                 if sources is not None and line.strip() != src:
                     sources.setdefault(line, src)
                 reorder = reorder or kind > 0
-                for r, n in re.findall(r'(ObjectSomeValuesFrom\()?<([^>]*)>', line):
-                    used.setdefault(n, 'ObjectProperty' if r else 'Class')
             elif line.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty(', 'EquivalentObjectProperties(')):
                 names = re.findall(r'<[^>]*>', line)
                 chain = line.startswith('SubObjectPropertyOf(ObjectPropertyChain(')
@@ -789,8 +788,6 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
                 if sources is not None and (len(new) > 1 or line.strip() != src):
                     for a in new:
                         sources.setdefault(a, src)
-                for n in names:
-                    used.setdefault(n[1:-1], 'ObjectProperty')
             else:
                 skipped += 1
     if buf:
@@ -802,6 +799,16 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
     if skipped and _os.path.normpath(path) not in _warned:  # once per file (both readers use this function)
         _warned.add(_os.path.normpath(path))
         sys.stderr.write(f'WARNING: {path}: {skipped} axiom(s) outside EL/EL+ ignored\n')
+    logical = [a for a in axioms if a.startswith(('SubClassOf(', 'EquivalentClasses(', 'SubObjectPropertyOf(',
+                                                  'TransitiveObjectProperty('))]
+    if not set(re.findall(r'<([^>]*)>', ''.join(logical))) <= declared:  # some names lack a declaration
+        for a in logical:  # in file order, the first use decides class or property
+            if a[0] == 'S' and a[3] == 'O' or a[0] == 'T':
+                for n in re.findall(r'<([^>]*)>', a):
+                    used.setdefault(n, 'ObjectProperty')
+            else:
+                for r, n in re.findall(r'(ObjectSomeValuesFrom\()?<([^>]*)>', a):
+                    used.setdefault(n, 'ObjectProperty' if r else 'Class')
     tail = []
     while axioms and axioms[-1].strip() in ('', ')') or axioms and axioms[-1][0] == '#':
         tail.insert(0, axioms.pop())
