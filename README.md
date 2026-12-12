@@ -64,19 +64,21 @@ The statistical results of the resulting pseudo-modules are saved in `record.csv
 
 ## Input
 
-- Prefixes, annotations, comments (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line.
-- The module files list the axioms as they are written in the input file (an axiom over several lines on one line).
+- The ontology must not contain equivalent concept names (as found by the ELK classification), equivalent roles (`EquivalentObjectProperties`, or roles that include each other), repeated axioms or tautologies such as `SubClassOf(A A)`. ForMod stops with a message if it finds one. To prepare such an ontology, run
+
+  ``python preprocess.py <name>``
+
+  It replaces every group of equivalent concept or role names by one representative, removes repeated axioms and tautologies, and writes `workspace/<name>_pre/` (the new ontology, the signatures with the names replaced, and `preprocess_map.json`, which lists the groups and the input axioms of every changed axiom). Then run ForMod on `<name>_pre`; its modules are subsets of the new ontology. GALEN (13 groups of equivalent roles) and SNOMED CT (equivalent concept names) need this step.
 - Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Other axioms stop the run with a message naming them.
 - Axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
-- An axiom written more than once is read once (with a warning). `EquivalentObjectProperties` is not supported (the run stops): write it as two `SubObjectPropertyOf` axioms.
-- Equivalent concept names are handled through the `EquivalentClasses` rows of the taxonomy file.
+- Prefixes, annotations, comments (`#` at the start of a line or after a space), missing declarations and axioms over several lines are handled; each axiom must start on its own line. The module files list the axioms as they are written in the input file (an axiom over several lines on one line).
 - Signature files may use full IRIs (with or without `<>`) or local names, if these are unique.
 - After updating ForMod, rerun `--init` once: older caches are rejected.
 
 ## Run options
 
 - `python ForMod.py <name> <start> <end>` processes only the signatures `sig/<k>` with `start <= k < end`.
-- `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `FORMOD_FIX=none` gives the previous behaviour, a comma list (e.g. `terminal,loop`) only the listed repairs; tag names are in `src/fix_flags.py`. `eqtax` (merge equivalent names) is used automatically when the taxonomy has `EquivalentClasses` rows.
+- `FORMOD_FIX`: the repairs of December 2026 are on by default (`all`); `FORMOD_FIX=none` gives the previous behaviour (no input checks), a comma list (e.g. `terminal,loop`) only the listed repairs; tag names are in `src/fix_flags.py`. `FORMOD_FIX=all,eqtax` accepts equivalent concept names without preprocessing (they are merged in the taxonomy).
 - `FORMOD_TIMEOUT`: time limit per signature in seconds (default 60).
 - `FORMOD_RUN_DIR`: directory with its own `sig/` folder and the per-signature results (default: the workspace), so several runs can share one `--init` cache.
 - `FORMOD_ELK_JAVA_OPTS`, `FORMOD_NUMJUST_JAVA_OPTS`: JVM options for the ELK and helper calls, e.g. `-Xmx8g`.

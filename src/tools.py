@@ -846,9 +846,10 @@ def read_owl_lines(path, strict=True, sources=None, removed=None):  # strict=Fal
                          f'a filler on the left). Normalize the ontology first. ' + '; '.join(errors[:3]))
     if strict or removed is not None:
         prep += [f'equivalent roles {" == ".join(g)}' for g in _role_cycles(inclusions)]
+        from src.fix_flags import FIX  # FORMOD_FIX=none: no input checks, as before
         if removed is not None:
             removed += prep
-        elif prep:
+        elif prep and FIX:
             name = _os.path.splitext(_os.path.basename(path))[0]
             raise ValueError(f'{path}: ForMod requires an ontology without repeated axioms, tautologies (X <= X) and '
                              f'equivalent concept or role names; found {len(prep)}: ' + '; '.join(prep[:3]) +
