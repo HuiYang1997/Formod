@@ -33,7 +33,7 @@ def formod(name, *args, run_dir=None):
 
 def ontology_name(owl, name):
     name = name or os.path.splitext(os.path.basename(owl))[0]
-    if not re.fullmatch(r'[\w.-]+', name):
+    if name in ('.', '..') or name.startswith('--') or not re.fullmatch(r'[\w.-]+', name):
         sys.exit(f'ontology name {name!r}: use letters, digits, ".", "-", "_" (or give --name)')
     return name, os.path.join(HERE, 'workspace', name, 'formod_init.json')
 
@@ -41,6 +41,13 @@ def ontology_name(owl, name):
 def sha1(path):
     with open(path, 'rb') as f:
         return hashlib.sha1(f.read()).hexdigest()
+
+
+def cache_sha1(name):
+    meta = os.path.join(HERE, 'workspace', name, 'data', 'formod_preprocess_meta.json')
+    if os.path.isfile(meta):
+        with open(meta) as f:
+            return json.load(f).get('owl_sha1')
 
 
 def init(owl, el_plus, pre, name0=None):
@@ -56,6 +63,10 @@ def init(owl, el_plus, pre, name0=None):
                 if os.path.exists(os.path.join(d, old)):  # belongs to the file replaced here
                     os.replace(os.path.join(d, old), os.path.join(d, old) + '.old')
         shutil.copyfile(owl, target)
+    digest = sha1(target)
+    supplied = os.path.join(d, 'data_preprocess', 'subsumption_direct_terminology.owl')
+    if os.path.isfile(supplied) and cache_sha1(name) not in (None, digest):
+        os.replace(supplied, supplied + '.old')
     if pre:
         if subprocess.run([sys.executable, 'preprocess.py', name], cwd=HERE).returncode:
             sys.exit('preprocessing failed')
@@ -64,7 +75,8 @@ def init(owl, el_plus, pre, name0=None):
         sys.exit('initialisation failed' + ('' if pre else ' (if the ontology has equivalent names, repeated '
                                                            'axioms or tautologies, rerun with --preprocess)'))
     with open(record, 'w') as f:
-        json.dump({'source': os.path.abspath(owl), 'sha1': sha1(owl), 'use': name, 'el_plus': el_plus}, f)
+        json.dump({'source': os.path.abspath(owl), 'sha1': digest, 'use': name, 'el_plus': el_plus,
+                   'cache_sha1': cache_sha1(name)}, f)
     print(f'ready: python run.py {owl}{" --name " + name0 if name0 else ""} <signature file or folder>')
 
 
@@ -92,6 +104,8 @@ def run(owl, target, name, out):
         sys.exit(f'{owl} differs from the ontology initialised as {base!r} ({rec["source"]}): run init again, '
                  f'or give --name for a second ontology with the same file name')
     name, el_plus = rec['use'], rec['el_plus']
+    if not rec.get('cache_sha1') or rec['cache_sha1'] != cache_sha1(name):
+        sys.exit(f'cache {name} changed or missing: run init again')
     files = [target] if os.path.isfile(target) else sorted((
         os.path.join(target, f) for f in os.listdir(target) if not f.startswith('.')
         and os.path.isfile(os.path.join(target, f))), key=lambda f: [int(t) if t.isdigit() else t for t in
@@ -109,7 +123,7 @@ def run(owl, target, name, out):
         sys.exit('reserved signature file name (.formod or summary.csv)')
     work = os.path.join(out, '.formod')
     os.makedirs(os.path.join(work, 'sig'))
-    mapper = signature_mapper(name)
+    mapper = signature_mapper(name) if name != base else lambda text: text
     for k, path in enumerate(files):
         with open(path, encoding='utf-8-sig') as f:
             text = f.read()
@@ -183,11 +197,17 @@ if __name__ == '__main__':
     args, opts = [], {}
     it = iter(sys.argv[1:])
     for a in it:
+        if a.startswith('--') and a.split('=', 1)[0] in opts:
+            sys.exit(f'duplicate option {a}')
         if '=' in a and a.startswith('--'):
             a, v = a.split('=', 1)
+            if a in ('--preprocess', '--el-plus'):
+                sys.exit(f'{a} does not take a value')
             opts[a] = v
         elif a in ('--out', '--name'):
             opts[a] = next(it, None)
+            if opts[a] and opts[a].startswith('--'):
+                sys.exit(f'{a} needs a value')
         elif a.startswith('--'):
             opts[a] = True
         else:
@@ -195,11 +215,13 @@ if __name__ == '__main__':
     for key in ('--out', '--name'):
         if key in opts and not opts[key]:
             sys.exit(f'{key} needs a value')
-    allowed = {'--out', '--name'} | ({'--el-plus', '--preprocess'} if args[:1] == ['init'] else set())
+    allowed = {'--name', '--el-plus', '--preprocess'} if args[:1] == ['init'] else {'--name', '--out'}
     unknown = set(opts) - allowed
     if unknown:
         sys.exit(f'unknown option(s) {sorted(unknown)}\n' + __doc__)
     if len(args) == 2 and args[0] == 'init':
+        if not os.path.isfile(args[1]):
+            sys.exit(f'no ontology file {args[1]}')
         init(args[1], '--el-plus' in opts, '--preprocess' in opts, opts.get('--name'))
     elif len(args) == 2 and os.path.isfile(args[0]) and os.path.exists(args[1]):
         run(args[0], args[1], opts.get('--name'), opts.get('--out'))
