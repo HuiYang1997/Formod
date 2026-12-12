@@ -1,4 +1,3 @@
-from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 import time
 import copy
 import json
@@ -52,7 +51,7 @@ def transform_class(path_ontology, name_ontology, count_c=38579, l_concepts_part
     for ND in dicND2r_A:
         if int(ND) < count_c:
             # FIX(multidef): a named definition has at least one equivalent role term.
-            assert len(dicND2r_A[ND]) >= 2 if "multidef" in FIX else len(dicND2r_A[ND]) == 2
+            assert len(dicND2r_A[ND]) >= 2
             if ND not in equi_dic:
                 ND_l = {str(e) for e in dicND2r_A[ND]}
                 for t in ND_l:
@@ -174,7 +173,7 @@ def transform_class(path_ontology, name_ontology, count_c=38579, l_concepts_part
             # FIX(leftgci): orient a GCI from its actual left expression. A conjunctive
             # tail is one definite rule, never a projection from its first member.
             left_complex = string.startswith(("(implies (", "(equivalent ("))
-            if "leftgci" in FIX and left_complex:
+            if left_complex:
                 ids = [int(part.split(">")[0][1:]) for part in row_s[1:]]
                 head = ids[-1]
                 if "(some " in string:
@@ -201,10 +200,7 @@ def transform_class(path_ontology, name_ontology, count_c=38579, l_concepts_part
                     #print(i, string, E, last_id)
                     #assert last_id not in E
                     # FIX(multidef): keep both reverse proofs when two names define the same term.
-                    if "multidef" in FIX:
-                        E.setdefault(last_id, []).append([k_E - 1, -r_id, first_id])
-                    else:
-                        E[last_id] = [[k_E - 1, -r_id, first_id]]
+                    E.setdefault(last_id, []).append([k_E - 1, -r_id, first_id])
             else:
                 list_E.append(0)
                 list_E += [int(s.split('>')[0][1:]) for s in row_s[2:]]

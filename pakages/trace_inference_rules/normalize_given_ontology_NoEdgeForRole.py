@@ -1,4 +1,3 @@
-from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 from src.tools import read_owl_lines
 import re
 import time
@@ -327,7 +326,7 @@ def normalize(path_ontology, name_ontology):
         pickle.dump(dic_tr_s_new, f)
     with open('{}/data/dic_tr_s_original.pickle'.format(path_ontology), 'wb') as f:
         # FIX(chainid): same keys in the same order, with the source index of each chain
-        pickle.dump({k: {x: chain_ids[k][x] for x in v} for k, v in dic_tr_s.items()} if "chainid" in FIX else dic_tr_s, f)
+        pickle.dump({k: {x: chain_ids[k][x] for x in v} for k, v in dic_tr_s.items()}, f)
 
     jsobj_n = json.dumps(id_normalize2id_original_axiom)
     fileObject_n = open('{}/data/id_normalize2id_original_axiom.json'.format(path_ontology), 'w')
@@ -343,7 +342,7 @@ def normalize(path_ontology, name_ontology):
         '''
         nonlocal count_c, r2A_correspond
         # FIX(leftgci): get the filler from the existential, independent of its side.
-        if "leftgci" in FIX and a.startswith(("(implies (some ", "(equivalent (some ")):
+        if a.startswith(("(implies (some ", "(equivalent (some ")):
             role, filler, head = [part.split(">")[0] for part in a.split("<")[1:]]
             r_id, A_id = int(role[2:]), int(filler[2:])
             r2A_correspond.setdefault(r_id, set()).add(A_id)
@@ -371,12 +370,9 @@ def normalize(path_ontology, name_ontology):
             if a[1] == 'e':
                 r_A_appear2id[r_A_id] = str(N_id)
                 # FIX(multidef): one name may define several existential expressions.
-                if "multidef" in FIX:
-                    members = dicND2r_A.setdefault(N_id, [N_id])
-                    if r_A_id not in members:
-                        members.append(r_A_id)
-                else:
-                    dicND2r_A[N_id] = [N_id, r_A_id]
+                members = dicND2r_A.setdefault(N_id, [N_id])
+                if r_A_id not in members:
+                    members.append(r_A_id)
                 Defined_r_A.add(r_A_id)
             else:
                 assert a[1] == 'i'

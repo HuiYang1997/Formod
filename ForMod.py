@@ -1,4 +1,3 @@
-from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 # from src.preprocessing_terminology import initializing
 # %%
 from halp.directed_hypergraph import DirectedHypergraph
@@ -53,7 +52,7 @@ _pprint_orig = pprint
 
 def place_holder_fill(place_holder, name):
     # FIX(placeholder): fill only the placeholder X (the last X); replace("X") also hit role names containing X
-    return f"<{name}>".join(place_holder.rsplit("X", 1)) if "placeholder" in FIX else place_holder.replace("X", f"<{name}>")
+    return f"<{name}>".join(place_holder.rsplit("X", 1))
 
 
 def print(*args, **kwargs):
@@ -311,17 +310,17 @@ class dominant_ini(trace_inference):
             self.H.concept_non_terminology = {n for n in self.concept_appear_count}
         else:
             self.H.concept_non_terminology = {n for n in self.concept_appear_count if self.concept_appear_count[n] > 1}
-            if "terminal" in FIX:  # FIX(terminal): a left conjunct is a further axiom about that name
-                self.H.concept_non_terminology |= self.left_conjuncts
+            # FIX(terminal): a left conjunct is a further axiom about that name
+            self.H.concept_non_terminology |= self.left_conjuncts
             if self.verbose:
                 self.logger.info(f"non terminology concept: {len(self.H.concept_non_terminology)}")
         
-        if "chainid" in FIX:  # FIX(chainid): map the chain labels c<k> to the source axiom (they were never exported)
-            for (r, s, t), label in self.trs2id.items():
-                source = self.dic_tr_s_original[t, r]
-                if not isinstance(source, dict):
-                    raise ValueError("Missing chain provenance. Rerun --init --el-plus.")
-                self.indE2id_original_axiom[label] = source[s]
+        # FIX(chainid): map the chain labels c<k> to the source axiom (they were never exported)
+        for (r, s, t), label in self.trs2id.items():
+            source = self.dic_tr_s_original[t, r]
+            if not isinstance(source, dict):
+                raise ValueError("Missing chain provenance. Rerun --init --el-plus.")
+            self.indE2id_original_axiom[label] = source[s]
 
         # Initialize EL+ extension only if el_plus_mode is enabled
         # Role axiom check is done inside initialize_el_plus during data loading
@@ -476,8 +475,7 @@ class dominant_ini(trace_inference):
                 else:
                     assert axiom[1] == 'i'
                     if not type_normal:  # (implies (and...) ...)
-                        if "absorbed" in FIX:  # FIX(absorbed): keep original conjunction and head.
-                            self.raw_conjunctions.append((first, rest[0]))
+                        self.raw_conjunctions.append((first, rest[0]))  # FIX(absorbed): keep conjunction and head
                         self.left_conjuncts.update(first)
                         self.H.add_edge(set(first), {rest[0]}, {"h": ind_a})
                         concept_left = rest[0]
@@ -561,7 +559,7 @@ class dominant_ini(trace_inference):
             # print("=======calculate direct subsumption of terminology====")
             # os.system(f'java -jar pakages/elk-tools/elk-standalone.jar -i pakages/elk-tools/{self.name_ontology}_terminology.owl -c -o {path}')
 
-            groups = []  # FIX(eqtax): named equivalence groups of the taxonomy, collected in the same pass
+            groups = []  # INPUT: named equivalence groups of the taxonomy (ForMod requires none)
             with open(path, 'r') as f:
                 data = f.readlines()
                 for row in data:
@@ -575,23 +573,19 @@ class dominant_ini(trace_inference):
                             self.subsumptions_direct[f_id] = {l_id}
                     elif row.startswith('EquivalentClasses(<') and row.count('(') == 1:
                         owl, names = 'http://www.w3.org/2002/07/owl#', re.findall(r'<([^>]+)>', row)
-                        if FIX and "eqtax" not in FIX and owl + 'Nothing' in names:  # EL has no bottom
+                        if owl + 'Nothing' in names:  # EL has no bottom
                             raise ValueError(f'{path}: unsatisfiable named classes are not supported: {row.strip()}')
                         group = [n for n in names if n not in (owl + 'Thing', owl + 'Nothing')]
                         if len(group) > 1:
                             groups.append(group)
 
-            # INPUT: ForMod requires no equivalent concept names (unfold() would miss A <= C for A == B, B <= C).
-            # preprocess.py merges them; FORMOD_FIX=all,eqtax uses the quotient instead; FORMOD_FIX=none as before.
-            if groups and FIX and "eqtax" not in FIX:
+            # INPUT: ForMod requires no equivalent concept names (unfold() would miss A <= C for A == B, B <= C);
+            # preprocess.py merges them.
+            if groups:
                 raise ValueError(f'{path}: the ontology has {len(groups)} group(s) of equivalent concept names, e.g. '
                                  f'{" == ".join(groups[0][:3])}. ForMod requires none: run `python preprocess.py '
-                                 f'{self.name_ontology}` first (or set FORMOD_FIX=all,eqtax).')
-            if "eqtax" in FIX:
-                from src.eqtax import expanded_named_taxonomy
-                self.subsumptions = expanded_named_taxonomy(self.subsumptions_direct, groups, self.concepts2id)
-            else:
-                self.subsumptions = unfold(self.subsumptions_direct)
+                                 f'{self.name_ontology}` first (or `python run.py init <ontology.owl> --preprocess`).')
+            self.subsumptions = unfold(self.subsumptions_direct)
             if self.initialize_mode:  # FIX: this (never re-read) pickle was rewritten at every launch; only with --init now
                 with open(self.path + 'data_preprocess/subsumption_terminology.owl', 'wb') as f:
                     pickle.dump(self.subsumptions, f)
@@ -1096,8 +1090,7 @@ class dominant_ini(trace_inference):
             else:
                 print("not in signature!", C, head)
                 assert head in self.middle_nodes
-                if "joinid" in FIX:
-                    proof_for[head, C_defined[C]] = s_h_id
+                proof_for[head, C_defined[C]] = s_h_id
                 if head in m2C:
                     m2C[head].add(C_defined[C])
                 else:
@@ -1147,7 +1140,7 @@ class dominant_ini(trace_inference):
                                                     owl_str += trans_back(f'(equivalent <{new_Con}> {place_holder_fill(place_holder, N_C)})\n')
                                                     owl_str += trans_back(f'(implies <{new_Con}> <{D_defined[D]}>)\n')
                                                     self.owl2ind[f'{new_Con} {D_defined[D]}'].append(str(self.a_ind))
-                                                    ind2CD[str(self.a_ind)] = (n, proof_for[n, N_C] if "joinid" in FIX else N_C.split("_")[1], (r, n_next))
+                                                    ind2CD[str(self.a_ind)] = (n, proof_for[n, N_C], (r, n_next))
                                                     self.a_ind += 1
                                         continue
                                 
@@ -1162,7 +1155,7 @@ class dominant_ini(trace_inference):
                                         for N_C in m2C[n]:
                                             owl_str += trans_back(f'(implies <{N_C}> <{D_defined[D]}>)\n')
                                             self.owl2ind[f'{N_C} {D_defined[D]}'].append(str(self.a_ind))
-                                            ind2CD[str(self.a_ind)] = (n, proof_for[n, N_C] if "joinid" in FIX else N_C.split("_")[1], (r, n_next))
+                                            ind2CD[str(self.a_ind)] = (n, proof_for[n, N_C], (r, n_next))
                                             self.a_ind += 1
 
         print("==============ind2CD===========")
@@ -1347,8 +1340,7 @@ class dominant_ini(trace_inference):
                     print(f'edge {node} corresponding to subsumption {A}->{B} is already in the clauses !')
 
                 self.clauses[node] = {id_subsumption}
-                if "goalpairs" in FIX:  # FIX(goalpairs): request each surviving atomic premise.
-                    self.atomic_requests.add((A, B))
+                self.atomic_requests.add((A, B))  # FIX(goalpairs): request each surviving atomic premise
             
             if node in inferred_role_chain_in_sig_r:
                 chain_tuple = inferred_role_chain_in_sig_r[node]
@@ -1488,7 +1480,7 @@ class dominant_ini(trace_inference):
 
                     # FIX(cycleleaf): prove every atomic conjunct exposed at a hidden
                     # middle filler or at a cycle cut, with the same b as in the G edge.
-                    if "cycleleaf" in FIX and b not in self.sig_c and (
+                    if b not in self.sig_c and (
                             b in self.middle_nodes or self.rules2id.get(("l", b)) in id_history):
                         for group in self.G.cluster.A2L.get(b, {}).get("", ()):
                             for name in (group if isinstance(group, tuple) else (group,)):
@@ -1551,10 +1543,9 @@ class dominant_ini(trace_inference):
         seen = set()
         while not Q.empty():
             current_e_id = Q.get()
-            if "cnfseen" in FIX:  # FIX(cnfseen): emit each H inference family once.
-                if current_e_id in seen:
-                    continue
-                seen.add(current_e_id)
+            if current_e_id in seen:  # FIX(cnfseen): emit each H inference family once.
+                continue
+            seen.add(current_e_id)
             current_e_new_id = self.setid_rules2id(current_e_id)
 
             if current_e_id in self.H.subgraph_sig.subH_id_inferences:
@@ -1938,10 +1929,7 @@ class dominant_ini(trace_inference):
         self.flag_loop = False
         # FIX: keep the result of the self-check (reported as check_ok in formod_status.csv); it was discarded.
         # FIX(horncheck): status reports the same OR-of-AND semantics as encoding.cnf.
-        if "horncheck" in FIX:
-            self.check_ok = self.horn_reachable(self.clauses, self.answer_literals, '1')
-        else:
-            self.check_ok = bool(self.check(self.clauses, self.answer_literals, '1'))
+        self.check_ok = self.horn_reachable(self.clauses, self.answer_literals, '1')
 
         # write cnf formula in file
         self.write_cnf(k)
@@ -2058,9 +2046,8 @@ class dominant_ini(trace_inference):
         
         with open(f'{query_file}/approximate_module.txt', 'w') as f_o:
             # f_o.write(f"Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\nOntology(\n")
-            if self.el_plus_mode or "chainid" in FIX:
-                self.ontology.axioms.update(self.ontology.axioms_RI)
-                self.ontology.axioms.update(self.ontology.axioms_RC)
+            self.ontology.axioms.update(self.ontology.axioms_RI)  # FIX(chainid): role axioms used by a proof
+            self.ontology.axioms.update(self.ontology.axioms_RC)
 
             source = getattr(self.ontology, 'id_source', {})
             for axiom in self.ontology.axioms:
@@ -2134,8 +2121,7 @@ class dominant_ini(trace_inference):
         self.H.enumerate_hyper_paths(self.sig_c | self.middle_nodes)
         # FIX(terminal): keep ordinary middle-node roots. Only close signature-bodied
         # H edges with an eligible, recorded atomic continuation to a signature name.
-        if "terminal" in FIX or "nestedterminal" in FIX:  # FIX(nestedterminal): isolated review.
-            self.H.join_terminals(self.middle_nodes)
+        self.H.join_terminals(self.middle_nodes)
         self.record_subH()
 
         # extract cluster
@@ -2244,23 +2230,19 @@ def _owl_fingerprint(path, name_ontology, el_plus_mode):
     # FIX(leftgci): bind only affected caches to the normalizer mode. Use the same
     # read for the source digest and shape check. Unaffected legacy caches still load.
     with open(f'{path}{name_ontology}.owl', 'rb') as stream:
-        if not ({"leftgci", "multidef"} & FIX):
-            for block in iter(lambda: stream.read(1 << 20), b""):
-                h.update(block)
-        else:
-            # FIX(multidef): track shared names and shared existential terms in the input.
-            head_to_term, term_to_head = {}, {}
-            for row in stream:
-                h.update(row)
-                if "leftgci" in FIX and row.startswith((b"SubClassOf(Object", b"EquivalentClasses(Object")):
-                    features["leftgci"] = True
-                if "multidef" in FIX and not features.get("multidef") and row.startswith(b"EquivalentClasses("):
-                    m = re.fullmatch(rb"EquivalentClasses\((<[^>]+>) (ObjectSomeValuesFrom\(<[^>]+> <[^>]+>\))\)\s*", row)
-                    if m:
-                        name, term = m.groups()
-                        if head_to_term.setdefault(name, term) != term or term_to_head.setdefault(term, name) != name:
-                            features["multidef"] = True
-    if "multidef" in FIX and features.get("leftgci"):
+        # FIX(multidef): track shared names and shared existential terms in the input.
+        head_to_term, term_to_head = {}, {}
+        for row in stream:
+            h.update(row)
+            if row.startswith((b"SubClassOf(Object", b"EquivalentClasses(Object")):
+                features["leftgci"] = True
+            if not features.get("multidef") and row.startswith(b"EquivalentClasses("):
+                m = re.fullmatch(rb"EquivalentClasses\((<[^>]+>) (ObjectSomeValuesFrom\(<[^>]+> <[^>]+>\))\)\s*", row)
+                if m:
+                    name, term = m.groups()
+                    if head_to_term.setdefault(name, term) != term or term_to_head.setdefault(term, name) != name:
+                        features["multidef"] = True
+    if features.get("leftgci"):
         # FIX(multidef): a left existential rule may share its source with a reverse definition.
         features["multidef"] = True
     return {"reader_version": 2, "owl_sha1": h.hexdigest(), "el_plus": bool(el_plus_mode), **features}

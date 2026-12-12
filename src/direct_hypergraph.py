@@ -1,4 +1,3 @@
-from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 import os as _os
 if _os.environ.get('FORMOD_DEBUG', '0') in ('', '0'):
     def print(*args, **kwargs):  # FIX: debugging dumps only with FORMOD_DEBUG=1 (they distort per-query times)
@@ -45,7 +44,7 @@ class Direct_hyper_graph(DirectedHypergraph):
     def add_edge(self, head, tail, attribute={}):  # attributes : role --> axioms_id
         try:
             # FIX(edgedir): the edge being added runs from `head` to `tail`; (tail, head) found the opposite one.
-            h_id = self.get_hyperedge_id(head, tail) if "edgedir" in FIX else self.get_hyperedge_id(tail, head)
+            h_id = self.get_hyperedge_id(head, tail)
             new_attribute = {**self.get_hyperedge_attributes(h_id), **attribute}
             self.add_hyperedge(head, tail, new_attribute)
         except ValueError:
@@ -66,7 +65,7 @@ class Direct_hyper_graph(DirectedHypergraph):
                 if node not in self.sig_c and node not in self.concept_non_terminology:
                     continue
                 # FIX(terminal): expose a terminal only from an eligible hidden H source.
-                if "terminal" in FIX and node not in self.sig_c and node_next in self.sig_c:
+                if node not in self.sig_c and node_next in self.sig_c:
                     self.nn.setdefault(node_next, set()).add(node)
                 if self.has_node(node_next) and self.get_forward_star(node_next):
                     if node_next in self.nn:
@@ -99,9 +98,8 @@ class Direct_hyper_graph(DirectedHypergraph):
                         yield (tail - hidden) | atoms, resolved, [proof] + premises
 
         ends = [(m, t, e) for e, (m, t) in graph.id2subsumptions.items()
-                if "terminal" in FIX and m in middles and t in self.sig_c and graph.has_node(m)]
-        if "nestedterminal" in FIX:
-            ends.extend((t, t, None) for t in self.sig_c if graph.has_node(t))
+                if m in middles and t in self.sig_c and graph.has_node(m)]
+        ends.extend((t, t, None) for t in self.sig_c if graph.has_node(t))
         additions = {}
         for middle, target, link in ends:
             for proof in graph.get_backward_star(middle):
@@ -109,7 +107,7 @@ class Direct_hyper_graph(DirectedHypergraph):
                 if not any(x.startswith("(") for x in head):
                     continue
                 hidden = graph.get_hyperedge_tail(proof) - self.sig_c
-                if not hidden and link is None or hidden and "nestedterminal" not in FIX:
+                if not hidden and link is None:
                     continue
                 for tail, conjuncts, premises in ground(proof, {middle}):
                     if any(isinstance(x, str) and (x == f"<{target}>" or
@@ -180,7 +178,7 @@ class Direct_hyper_graph(DirectedHypergraph):
             current_node = Q.get()
             # At current_node, we can traverse each hyperedge in its forward star
             for node_next, forward_star_iter in self.get_forward_edges(current_node):
-                if node_next in (valid_nodes if "conjunction" in FIX else visited_nodes):
+                if node_next in valid_nodes:
                     continue
 
                 f_add = False
@@ -208,7 +206,7 @@ class Direct_hyper_graph(DirectedHypergraph):
                                 if head_node not in self.sig_c and flag_add:
                                     self.node_start.add(head_node)
                                 # FIX(conjunction): a taxonomy visit must not suppress a newly reached H head.
-                                if head_node not in (queued if "conjunction" in FIX else visited_nodes) and head_node != current_node:
+                                if head_node not in queued and head_node != current_node:
                                     queued.add(head_node)
                                     Q.put(head_node)
                 if f_add:

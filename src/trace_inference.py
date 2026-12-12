@@ -1,4 +1,3 @@
-from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 from pakages.trace_inference_rules.normalize_given_ontology_NoEdgeForRole import normalize
 from pakages.trace_inference_rules.transform_class_NoEdgeForRole import transform_class
 from pakages.trace_inference_rules.tools import delete_c, add_e, filter, tensor_prod
@@ -161,7 +160,7 @@ class trace_inference():
             return True
         # FIX(tracebranch): a head may have multiple sufficient conjunctions. Its classification
         # does not establish the premises of every one of them.
-        if "tracebranch" in FIX and n not in self.M.get(m, ()):
+        if n not in self.M.get(m, ()):
             return False
         if m in self.D_edge:  # see here **
             return True
@@ -497,11 +496,9 @@ class trace_inference():
                         if n + '\t' + str(pre_node) in self.current_pair_s:
                             self.loop_pair.add(n + '\t' + str(pre_node))
                         elif n + '\t' + str(pre_node) not in self.unfold_pair:
-                            f_a = self.just_rule_ordered(n, str(pre_node))
                             # FIX(tracebranch): keep an unproved premise as a Horn atom.
                             # A rule with that premise cannot fire without a producer.
-                            if "tracebranch" not in FIX:
-                                assert f_a or n == str(pre_node)
+                            self.just_rule_ordered(n, str(pre_node))
 
         for pairs in seperate_pairs:
             for j in [0, 1]:
@@ -515,7 +512,7 @@ class trace_inference():
                             break
                     else:
                         f_a = self.just_rule_ordered(li[0], li[1])
-                        if "tracebranch" in FIX and not f_a and li[0] != li[1]:
+                        if not f_a and li[0] != li[1]:
                             break  # FIX(tracebranch): abandon only this candidate split.
                         assert f_a or li[0] == li[1]
             else:

@@ -1,4 +1,3 @@
-from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 import os as _os
 if _os.environ.get('FORMOD_DEBUG', '0') in ('', '0'):
     def print(*args, **kwargs):  # FIX: debugging dumps only with FORMOD_DEBUG=1 (they distort per-query times)
@@ -85,10 +84,8 @@ class subH(DirectedHypergraph):
 
             # FIX(loop): check the substituted expression. Only a top-level occurrence
             # of the head makes the resolvent tautological.
-            if "loop" not in FIX and f'<{new_head}>' in concept_b:
-                continue
             new_concept_list, new_C = self.replace(concept_f, f"<{A}>", concept_b)
-            if "loop" in FIX and f'<{new_head}>' in new_C:
+            if f'<{new_head}>' in new_C:
                 continue
             if len(new_C) == 1:
                 new_concept = new_concept_list[0]

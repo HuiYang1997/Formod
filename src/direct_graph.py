@@ -1,4 +1,3 @@
-from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 import os as _os
 if _os.environ.get('FORMOD_DEBUG', '0') in ('', '0'):
     def print(*args, **kwargs):  # FIX: debugging dumps only with FORMOD_DEBUG=1 (they distort per-query times)
@@ -48,7 +47,7 @@ class Direct_graph(DirectedHypergraph):
         if f_sub:
             try:
                 # FIX(edgedir): the edge being added runs from `head` to `tail`; (tail, head) found the opposite one.
-                h_id = self.get_hyperedge_id(head, tail) if "edgedir" in FIX else self.get_hyperedge_id(tail, head)
+                h_id = self.get_hyperedge_id(head, tail)
                 new_attribute = {**self.get_hyperedge_attributes(h_id), **attribute}
                 self.subgraph_sig.add_hyperedge(head, tail, new_attribute)
             except ValueError:
@@ -60,7 +59,7 @@ class Direct_graph(DirectedHypergraph):
         else:
             try:
                 # FIX(edgedir): the edge being added runs from `head` to `tail`; (tail, head) found the opposite one.
-                h_id = self.get_hyperedge_id(head, tail) if "edgedir" in FIX else self.get_hyperedge_id(tail, head)
+                h_id = self.get_hyperedge_id(head, tail)
                 new_attribute = {**self.get_hyperedge_attributes(h_id), **attribute}
                 self.add_hyperedge(head, tail, new_attribute)
             except ValueError:
