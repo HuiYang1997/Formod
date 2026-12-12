@@ -7,7 +7,7 @@ This is a prototype implementation of the algorithm ForMod.
 To use this code, put the ontology in its own directory under `workspace`. For example, for the ontology `test`:
 
 1. `workspace/test/test.owl` is in OWL functional syntax (no KRSS copy is needed);
-2. `workspace/test/data_preprocess/subsumption_direct_terminology.owl` holds the direct subsumptions of `test.owl` computed by ELK (if the file is missing, it is generated with the bundled ELK).
+2. `workspace/test/data_preprocess/subsumption_direct_terminology.owl` holds the direct subsumptions of `test.owl` computed by ELK (if the file is missing, the bundled ELK writes `data_preprocess/auto_taxonomy.owl` instead, rebuilt at every `--init`).
 
 ## Step 1: generate the Horn clauses
 
@@ -64,10 +64,12 @@ The statistical results of the resulting pseudo-modules are saved in `record.csv
 
 ## Input
 
-- One axiom per line is not required: prefixes, annotations, missing declarations and axioms over several lines are handled.
+- Prefixes, annotations, `#` comments, missing declarations and axioms over several lines are handled; each axiom must start on its own line.
 - Axioms must be in EL normal form (at most one `ObjectSomeValuesFrom`/`ObjectIntersectionOf` per axiom, no `owl:Thing` on the left); role chains must be binary. Other axioms stop the run with a message naming them.
 - Axioms outside EL/EL+ (e.g. `DisjointClasses`, `ObjectUnionOf`) are skipped with a warning.
 - Equivalent concept names are handled through the `EquivalentClasses` rows of the taxonomy file.
+- Signature files may use full IRIs (with or without `<>`) or local names, if these are unique.
+- After updating ForMod, rerun `--init` once: older caches are rejected.
 
 ## Run options
 
