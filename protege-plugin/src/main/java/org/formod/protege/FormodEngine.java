@@ -103,8 +103,29 @@ public final class FormodEngine {
 
     private static final Map<String, Server> SERVERS = new java.util.concurrent.ConcurrentHashMap<>();
 
+    // SLOT allows just one worker. Track it even during init and before serve reports READY.
+    private static Process worker;
+    private static boolean shuttingDown;
+
     static {
-        Runtime.getRuntime().addShutdownHook(new Thread(FormodEngine::stopServers, "formod-release"));
+        Runtime.getRuntime().addShutdownHook(new Thread(FormodEngine::shutdown, "formod-release"));
+    }
+
+    private static synchronized Process startWorker(ProcessBuilder pb) throws IOException {
+        if (shuttingDown) {
+            throw new IOException("Protégé is shutting down");
+        }
+        worker = pb.start();
+        return worker;
+    }
+
+    private static synchronized void shutdown() {
+        shuttingDown = true;
+        stopServers();
+        if (worker != null && worker.isAlive()) {
+            worker.descendants().forEach(ProcessHandle::destroyForcibly);
+            worker.destroyForcibly();
+        }
     }
 
     /** Ends every ForMod process that keeps a cache loaded; the next query loads its cache again. */
@@ -221,7 +242,8 @@ public final class FormodEngine {
         String key = String.join("|", sha1(bytes), settings.python, home.toString(), String.valueOf(settings.elPlus),
                 String.valueOf(settings.preprocess), String.valueOf(settings.timeoutS));
         Server server = SERVERS.get(name);
-        if (server != null && (!settings.keepLoaded || !server.key.equals(key) || !server.process.isAlive())) {
+        if (server != null && (!settings.keepLoaded || !server.key.equals(key) || !server.process.isAlive()
+                || !Files.isRegularFile(owl))) {
             release(name);  // other ontology content or settings (or it ended): it holds an outdated cache
             server = null;
         }
@@ -414,11 +436,14 @@ public final class FormodEngine {
     /** True if run.py's record says this file was initialised in the requested mode. */
     boolean initialised(Path home, String name, String sha1) throws IOException {
         Path record = home.resolve("workspace").resolve(name).resolve("formod_init.json");
-        if (!Files.isRegularFile(record)) {
+        String use = settings.preprocess ? name + "_pre" : name;
+        Path cache = record.getParent().resolveSibling(use);
+        if (!Files.isRegularFile(record) || !Files.isRegularFile(cache.resolve(use + ".owl"))
+                || !Files.isRegularFile(cache.resolve("data/formod_preprocess_meta.json"))) {
             return false;
         }
         String json = Files.readString(record);
-        return sha1.equals(field(json, "sha1")) && (settings.preprocess ? name + "_pre" : name).equals(field(json, "use"))
+        return sha1.equals(field(json, "sha1")) && use.equals(field(json, "use"))
                 && json.matches("(?s).*\"el_plus\"\\s*:\\s*" + settings.elPlus + "\\b.*");
     }
 
@@ -562,7 +587,7 @@ public final class FormodEngine {
         pb.environment().put("FORMOD_TIMEOUT", String.valueOf(settings.timeoutS));
         pb.environment().put("PYTHONIOENCODING", "utf-8");
         pb.environment().put("PYTHONUTF8", "1");  // also use UTF-8 for open() without an encoding
-        Process p = pb.start();
+        Process p = startWorker(pb);
         if (!PROCESS_GROUP) {
             // Remember descendants before their parent exits and leaves them holding stdout.
             Thread tracker = new Thread(() -> {
