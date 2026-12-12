@@ -63,7 +63,8 @@ public final class FormodEngine {
         public final Map<String, List<String>> changed = new LinkedHashMap<>();
     }
 
-    private static final java.util.Set<Path> ACTIVE = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // One kept process across all views and folders. Reserve it before preparing or loading a cache.
+    private static final java.util.concurrent.Semaphore SLOT = new java.util.concurrent.Semaphore(1);
 
     /** A {@code run.py serve} process holding one ontology's cache in memory. */
     private static final class Server {
@@ -71,7 +72,6 @@ public final class FormodEngine {
         final String key, name;
         final java.io.Writer in;
         final BufferedReader out;
-        volatile boolean busy;
         volatile String memory = "";
 
         Server(Process process, String key, String name) {
@@ -104,11 +104,20 @@ public final class FormodEngine {
     private static final Map<String, Server> SERVERS = new java.util.concurrent.ConcurrentHashMap<>();
 
     static {
-        Runtime.getRuntime().addShutdownHook(new Thread(FormodEngine::releaseAll, "formod-release"));
+        Runtime.getRuntime().addShutdownHook(new Thread(FormodEngine::stopServers, "formod-release"));
     }
 
     /** Ends every ForMod process that keeps a cache loaded; the next query loads its cache again. */
     public static void releaseAll() {
+        SLOT.acquireUninterruptibly();  // off the EDT, after any other view's query
+        try {
+            stopServers();
+        } finally {
+            SLOT.release();
+        }
+    }
+
+    private static void stopServers() {
         for (String name : new ArrayList<>(SERVERS.keySet())) {
             release(name);
         }
@@ -188,8 +197,8 @@ public final class FormodEngine {
         // On POSIX, closing a second descriptor can release this JVM's existing lock.
         Path path = staging.toRealPath().resolve(name + ".lock");
         String busyMessage = "Another ForMod run is using " + name + ". Try again when it finishes.";
-        if (!ACTIVE.add(path)) {
-            throw new IOException(busyMessage);
+        if (!SLOT.tryAcquire()) {
+            throw new IOException("ForMod is busy in another view. Try again when it finishes.");
         }
         try (var channel = java.nio.channels.FileChannel.open(path,
                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
@@ -200,7 +209,7 @@ public final class FormodEngine {
         } catch (java.nio.channels.OverlappingFileLockException busy) {
             // Another view in this JVM already owns the lock.
         } finally {
-            ACTIVE.remove(path);
+            SLOT.release();
         }
         throw new IOException(busyMessage);
     }
@@ -217,6 +226,7 @@ public final class FormodEngine {
             server = null;
         }
         if (server == null) {
+            stopServers();  // even init loads the next ontology
             prepare(export, owl, bytes, staging, name);
         }
         Result result = new Result();
@@ -232,12 +242,15 @@ public final class FormodEngine {
             }
             List<String> out = new ArrayList<>();
             int code = query(home, owl, name, key, sig, result.outDir, out);
+            boolean disconnected = server != null && code == -1;  // e.g. only the ForMod.py child died
             if (code != 0 && !cancelled && !Files.exists(result.outDir.resolve("summary.csv"))
-                    && out.stream().anyMatch(l -> l.contains("run init again") || l.contains("is not initialised")
-                            || l.startsWith("preprocessing cache ") && l.endsWith("rerun with --init"))) {
+                    && (disconnected || out.stream().anyMatch(l -> l.contains("run init again") || l.contains("is not initialised")
+                            || l.startsWith("preprocessing cache ") && l.endsWith("rerun with --init")))) {
                 release(name);  // the cache was replaced meanwhile (e.g. by the command line)
                 prepare(export, owl, bytes, staging, name);
-                init(home, owl, name, result);
+                if (!disconnected || !initialised(home, name, sha1(bytes))) {
+                    init(home, owl, name, result);
+                }
                 // ForMod.py may already have populated .formod in the failed output directory.
                 if (Files.exists(result.outDir)) {
                     result.outDir = result.outDir.resolveSibling("protege_" + stamp + "_retry");
@@ -272,7 +285,8 @@ public final class FormodEngine {
                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
                 var lock = worker.tryLock(0, 1, false)) {
             if (lock == null) {
-                throw new IOException("An earlier ForMod worker is still using " + name + ". Try again shortly.");
+                throw new IOException("An earlier ForMod worker is still using " + name + ", or another Protégé keeps "
+                        + "this ontology's cache loaded (press Release cache there). Try again later.");
             }
             // Invalidate a delayed launch from a previous JVM before changing the export.
             worker.truncate(0);
@@ -302,7 +316,6 @@ public final class FormodEngine {
             }
         }
         long t0 = System.nanoTime();
-        server.busy = true;
         process = server.process;
         try {
             if (cancelled) {
@@ -324,7 +337,6 @@ public final class FormodEngine {
                 out.add(e.toString());
             }
         } finally {
-            server.busy = false;
             process = null;
         }
         SERVERS.remove(name, server);  // it ended (cancelled or failed)
@@ -334,12 +346,6 @@ public final class FormodEngine {
 
     /** Starts {@code run.py serve}: loads the cache once; null if cancelled or it failed (output in out). */
     private Server start(Path home, Path owl, String name, String key, List<String> out) throws IOException {
-        // One loaded cache at a time keeps memory bounded (SNOMED CT needs about 10 GB).
-        for (Server other : new ArrayList<>(SERVERS.values())) {
-            if (!other.busy && !other.name.equals(name)) {
-                release(other.name);
-            }
-        }
         List<String> cmd = new ArrayList<>(List.of(settings.python, "-u", "run.py", "serve", owl.toString(), "--name", name));
         log.accept("$ " + String.join(" ", cmd));
         long t0 = System.nanoTime();
@@ -348,6 +354,11 @@ public final class FormodEngine {
         try {
             for (String l; (l = server.out.readLine()) != null; ) {
                 if (l.equals("\u001eFORMOD-READY")) {
+                    // An external init can change the mode between our last check and serve opening the record.
+                    if (!initialised(home, name, key.substring(0, key.indexOf('|')))) {
+                        out.add("Cache changed during startup: run init again");
+                        break;
+                    }
                     SERVERS.put(name, server);
                     log.accept(String.format("[plugin] cache loaded and kept: %.2f s", (System.nanoTime() - t0) / 1e9));
                     return server;
@@ -371,7 +382,11 @@ public final class FormodEngine {
     }
 
     private static String json(String text) {
-        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+        StringBuilder b = new StringBuilder("\"");
+        for (char c : text.toCharArray()) {
+            b.append(c == '"' || c == '\\' ? "\\" + c : c < ' ' ? String.format("\\u%04x", (int) c) : String.valueOf(c));
+        }
+        return b.append('"').toString();
     }
 
     private void init(Path home, Path owl, String name, Result result) throws IOException, InterruptedException {

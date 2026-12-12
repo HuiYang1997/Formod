@@ -178,6 +178,7 @@ public class FormodView extends AbstractOWLViewComponent {
         create.addActionListener(e -> createOntology());
         save.addActionListener(e -> saveModule());
         keep.addItemListener(e -> {
+            prefs().putBoolean("keepLoaded", keep.isSelected());
             if (!keep.isSelected()) {
                 releaseCache();
             }

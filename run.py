@@ -110,7 +110,9 @@ def run(owl, target, name, out, engine=None):
         sys.exit(f'{owl} differs from the ontology initialised as {base!r} ({rec["source"]}): run init again, '
                  f'or give --name for a second ontology with the same file name')
     name, el_plus = rec['use'], rec['el_plus']
-    if not rec.get('cache_sha1') or rec['cache_sha1'] != cache_sha1(name):
+    cached_owl = os.path.join(HERE, 'workspace', name, name + '.owl')
+    if (not rec.get('cache_sha1') or rec['cache_sha1'] != cache_sha1(name)
+            or engine and (not os.path.isfile(cached_owl) or rec['cache_sha1'] != sha1(cached_owl))):
         sys.exit(f'cache {name} changed or missing: run init again')
     if name != base:
         mapping = os.path.join(HERE, 'workspace', name, 'preprocess_map.json')
@@ -124,6 +126,8 @@ def run(owl, target, name, out, engine=None):
         sys.exit(f'no signature file in {target}')
     print(f'ontology {name} ({"EL+" if el_plus else "EL"}), {len(files)} signature(s)', flush=True)
     label = re.sub(r'[^\w.-]', '_', os.path.basename(os.path.normpath(target))) + time.strftime('_%Y%m%d-%H%M%S')
+    if engine and not out:
+        label += f'_{time.time_ns()}'  # successive requests can finish within the same second
     out = os.path.abspath(out or os.path.join(HERE, 'workspace', name, 'results', label))
     if os.path.exists(out) and os.listdir(out):
         sys.exit(f'output folder {out} is not empty')
@@ -142,7 +146,7 @@ def run(owl, target, name, out, engine=None):
     if engine(rec, work) if engine else formod(name, *(['--el-plus'] if el_plus else []), run_dir=work):
         sys.exit(f'ForMod failed (see the messages above); intermediate files in {work}')
 
-    with open(os.path.join(HERE, 'workspace', name, name + '.owl'), encoding='utf-8-sig') as f:
+    with open(cached_owl, encoding='utf-8-sig') as f:
         prefixes = [' '.join(p.split()) + '\n' for p in re.findall(r'(?m)^[ \t]*Prefix\(\s*[\w.-]*:\s*=\s*<[^>]*>\s*\)', f.read())]
     status = {}
     if os.path.exists(os.path.join(work, 'formod_status.csv')):
@@ -204,44 +208,50 @@ def run(owl, target, name, out, engine=None):
 
 
 def serve(owl, name0):
+    sys.stdout.reconfigure(encoding='utf-8')
     base, record = ontology_name(owl, name0)
     if not os.path.exists(record):
         sys.exit(f'{owl} is not initialised as {base!r}: run `python run.py init {owl}` first')
     with open(record) as f:
         loaded = json.load(f)
     env = dict(os.environ, PYTHONHASHSEED=os.environ.get('PYTHONHASHSEED', '0'), PYTHONIOENCODING='utf-8')
+    env['FORMOD_COOKIE'] = os.urandom(16).hex()  # distinguish control lines from helper diagnostics
     child = subprocess.Popen([sys.executable, 'ForMod.py', loaded['use'], '--serve',
                               *(['--el-plus'] if loaded['el_plus'] else [])], cwd=HERE, env=env,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8',
-                             errors='replace')
+                             errors='replace', stderr=subprocess.STDOUT)
+
+    def diagnostic(text):
+        return text.replace('\x1e', r'\x1e')
 
     def answer(marker):  # passes ForMod's output on until its marker line; returns the code after the marker
+        marker += env['FORMOD_COOKIE']
         for line in child.stdout:
             if line.startswith(marker):
                 return int(line.split()[-1]) if line.split()[1:] else 0
-            print(line, end='', flush=True)
+            print(diagnostic(line), end='', flush=True)
         sys.exit('ForMod stopped')
 
     def engine(rec, work):
         if rec != loaded:  # init ran again meanwhile: this process holds the old cache
             sys.exit(f'cache {rec["use"]} changed or missing: run init again')
-        child.stdin.write(work + '\n')
+        child.stdin.write(json.dumps(work) + '\n')  # a path can itself contain CR or LF
         child.stdin.flush()
         return answer('\x1eFORMOD-DONE')
 
     answer('\x1eFORMOD-READY')
     print('\x1eFORMOD-READY', flush=True)
-    for line in sys.stdin:
+    for line in sys.stdin.buffer:  # json.loads decodes each UTF-8 request independently
         try:
             request = json.loads(line)
             run(owl, request['target'], name0, request.get('out'), engine)
             code = 0
         except SystemExit as e:
             if e.code not in (None, 0):
-                print(e.code if isinstance(e.code, str) else '', flush=True)
+                print(diagnostic(e.code) if isinstance(e.code, str) else '', flush=True)
             code = e.code if isinstance(e.code, int) else 1
         except Exception as e:  # a bad request must not end the server
-            print(f'{e.__class__.__name__}: {e}', flush=True)
+            print(diagnostic(f'{e.__class__.__name__}: {e}'), flush=True)
             code = 1
         if child.poll() is not None:
             sys.exit('ForMod stopped')

@@ -2322,7 +2322,9 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
         os.dup2(os.open(os.devnull, os.O_RDONLY), 0)  # helpers (Java) must not read the requests
         say(SERVE_READY, flush=True)
         for line in requests:
-            m.run_dir = os.path.join(line.rstrip('\r\n'), '')
+            # run.py sends a JSON string. Still accept a raw directory from direct callers.
+            directory = json.loads(line) if line.startswith('"') else line.rstrip('\r\n')
+            m.run_dir = os.path.join(directory, '')
             m.sig_path = m.run_dir + 'sig'
             try:
                 code = 0 if _signatures(m, type, el_plus_mode, None, None)[0] is not None else 1
@@ -2337,7 +2339,8 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
     return time_out_list, elapsed, m
 
 
-SERVE_READY, SERVE_DONE = '\x1eFORMOD-READY', '\x1eFORMOD-DONE'
+_cookie = os.environ.pop('FORMOD_COOKIE', '')
+SERVE_READY, SERVE_DONE = '\x1eFORMOD-READY' + _cookie, '\x1eFORMOD-DONE' + _cookie
 
 
 def _signatures(m, type, el_plus_mode, start, end):
