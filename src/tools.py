@@ -711,15 +711,56 @@ def _not_normal(a):  # more than one constructor, or owl:Thing where the core ex
                               a.startswith('SubClassOf(Object') and 'owl:Thing)' in a[:a.index(')') + 1]))
 
 
-def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-normal axioms (the normalizer handles them)
+def _tautology(line):  # SubClassOf(<X> <X>), SubObjectPropertyOf(<r> <r>), EquivalentClasses(<X> <X>)
+    a = line.split('<')
+    return a[1].split('>')[0] == a[2].split('>')[0] and line.startswith(('SubClassOf(', 'SubObjectPropertyOf(',
+                                                                         'EquivalentClasses('))
+
+
+def _role_cycles(inclusions):  # groups of roles that include each other through simple role inclusions
+    succ = {}
+    for sub, sup in ((n[0], n[-1]) for n in inclusions if len(n) == 2):
+        succ.setdefault(sub, set()).add(sup)
+    groups, index, low, stack, on, counter = [], {}, {}, [], set(), [0]
+    for start in list(succ):  # iterative Tarjan
+        if start in index:
+            continue
+        work = [(start, iter(succ.get(start, ())))]
+        index[start] = low[start] = counter[0]; counter[0] += 1; stack.append(start); on.add(start)
+        while work:
+            v, it = work[-1]
+            for w in it:
+                if w not in index:
+                    index[w] = low[w] = counter[0]; counter[0] += 1; stack.append(w); on.add(w)
+                    work.append((w, iter(succ.get(w, ()))))
+                    break
+                if w in on:
+                    low[v] = min(low[v], index[w])
+            else:
+                work.pop()
+                if work:
+                    low[work[-1][0]] = min(low[work[-1][0]], low[v])
+                if low[v] == index[v]:
+                    g = []
+                    while True:
+                        w = stack.pop(); on.discard(w); g.append(w)
+                        if w == v:
+                            break
+                    if len(g) > 1:
+                        groups.append(sorted(n[1:-1] for n in g))
+    return groups
+
+
+def read_owl_lines(path, strict=True, sources=None, removed=None):  # strict=False: keep non-normal axioms (the normalizer handles them)
     # sources: dict filled with {returned line: original axiom text} for every axiom whose text was changed here
+    # removed: list filled with the repeated / tautological axioms and role equivalences found (preprocess.py)
     import sys
 
     def open_parens(s):  # '(' minus ')' outside "literals" and <IRIs>; only called when the raw counts differ
         s = re.sub(r'"(?:[^"\\]|\\.)*"|<[^>]*>', '', s)
         return s.count('(') - s.count(')')
     head, axioms, errors, prefixes, declared, used = [], [], [], {}, set(), {}
-    seen, dup = set(), 0  # an axiom written twice is read once
+    seen, prep, inclusions = set(), [], []  # prep: what preprocess.py removes (repeats, tautologies, r == s)
     expand, buf, skipped, kind, reorder = None, '', 0, 0, False  # kind: last role axiom, 1 inclusion, 2 chain
     with open(path, encoding='utf-8-sig') as f:  # strips a BOM; CRLF is translated by Python
         for no, line in enumerate(f, 1):
@@ -768,8 +809,10 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
                 continue
             if _NON_EL.search(line) and _NON_EL.search(re.sub(r'<[^>]*>', '', line)):
                 skipped += 1
-            elif line in seen:
-                dup += 1
+            elif line in seen:  # read once; ForMod requires none (strict)
+                prep.append(f'line {no}: repeated {line.strip()}')
+            elif line.count('<') == 2 and line.count('(') == 1 and _tautology(line):
+                prep.append(f'line {no}: tautology {line.strip()}')
             elif line.startswith(('SubClassOf(', 'EquivalentClasses(')):
                 seen.add(line)
                 if _not_normal(line):
@@ -781,8 +824,12 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
             elif line.startswith(('SubObjectPropertyOf(', 'TransitiveObjectProperty(', 'EquivalentObjectProperties(')):
                 names = re.findall(r'<[^>]*>', line)
                 chain = line.startswith('SubObjectPropertyOf(ObjectPropertyChain(')
-                if line.startswith('Equivalent') or (chain and len(names) != 3):  # write r == s as two inclusions
+                if line.startswith('Equivalent'):
+                    prep.append(f'line {no}: equivalent roles {line.strip()}')
+                elif chain and len(names) != 3:
                     errors.append(f'line {no}: {line.strip()}')
+                elif not chain and line.startswith('Sub'):
+                    inclusions.append(names)
                 reorder = reorder or line.startswith('TransitiveObjectProperty(') or kind > 1 and not chain
                 kind = 2 if chain else 1
                 seen.add(line)
@@ -796,13 +843,19 @@ def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-n
     if errors and strict:
         raise ValueError(f'{path}: {len(errors)} axiom(s) not in the form ForMod reads (EL normal form: at most one '
                          f'ObjectSomeValuesFrom/ObjectIntersectionOf per axiom, binary role chains, owl:Thing not as '
-                         f'a filler on the left; r == s as two SubObjectPropertyOf). Normalize the ontology first. ' + '; '.join(errors[:3]))
-    if (skipped or dup) and _os.path.normpath(path) not in _warned:  # once per file (both readers use this function)
+                         f'a filler on the left). Normalize the ontology first. ' + '; '.join(errors[:3]))
+    if strict or removed is not None:
+        prep += [f'equivalent roles {" == ".join(g)}' for g in _role_cycles(inclusions)]
+        if removed is not None:
+            removed += prep
+        elif prep:
+            name = _os.path.splitext(_os.path.basename(path))[0]
+            raise ValueError(f'{path}: ForMod requires an ontology without repeated axioms, tautologies (X <= X) and '
+                             f'equivalent concept or role names; found {len(prep)}: ' + '; '.join(prep[:3]) +
+                             f'. Run `python preprocess.py {name}` first (it merges equivalent names and removes these).')
+    if skipped and _os.path.normpath(path) not in _warned:  # once per file (both readers use this function)
         _warned.add(_os.path.normpath(path))
-        if skipped:
-            sys.stderr.write(f'WARNING: {path}: {skipped} axiom(s) outside EL/EL+ ignored\n')
-        if dup:
-            sys.stderr.write(f'WARNING: {path}: {dup} repeated axiom(s) ignored\n')
+        sys.stderr.write(f'WARNING: {path}: {skipped} axiom(s) outside EL/EL+ ignored\n')
     logical = [a for a in axioms if a.startswith(('SubClassOf(', 'EquivalentClasses(', 'SubObjectPropertyOf(',
                                                   'TransitiveObjectProperty('))]
     if not set(re.findall(r'<([^>]*)>', ''.join(logical))) <= declared:  # some names lack a declaration

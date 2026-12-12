@@ -1,4 +1,4 @@
-from src.fix_flags import FIX, requested  # FIX(switches): process-wide review configuration
+from src.fix_flags import FIX  # FIX(switches): process-wide review configuration
 # from src.preprocessing_terminology import initializing
 # %%
 from halp.directed_hypergraph import DirectedHypergraph
@@ -574,11 +574,17 @@ class dominant_ini(trace_inference):
                         else:
                             self.subsumptions_direct[f_id] = {l_id}
                     elif row.startswith('EquivalentClasses(<') and row.count('(') == 1:
-                        groups.append(re.findall(r'<([^>]+)>', row))
+                        group = [n for n in re.findall(r'<([^>]+)>', row) if not n.startswith('owl:')]
+                        if len(group) > 1:
+                            groups.append(group)
 
-            # FIX(eqtax): with equivalent names unfold() misses A <= C for A == B, B <= C (and A <= B itself);
-            # use the quotient then (default 'all': only if the taxonomy has groups; FORMOD_FIX=none: never).
-            if "eqtax" in FIX or (groups and "all" in requested):
+            # INPUT: ForMod requires no equivalent concept names (unfold() would miss A <= C for A == B, B <= C).
+            # preprocess.py merges them; FORMOD_FIX=all,eqtax uses the quotient instead; FORMOD_FIX=none as before.
+            if groups and FIX and "eqtax" not in FIX:
+                raise ValueError(f'{path}: the ontology has {len(groups)} group(s) of equivalent concept names, e.g. '
+                                 f'{" == ".join(groups[0][:3])}. ForMod requires none: run `python preprocess.py '
+                                 f'{self.name_ontology}` first (or set FORMOD_FIX=all,eqtax).')
+            if "eqtax" in FIX:
                 from src.eqtax import expanded_named_taxonomy
                 self.subsumptions = expanded_named_taxonomy(self.subsumptions_direct, groups, self.concepts2id)
             else:

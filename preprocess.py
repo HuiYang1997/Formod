@@ -1,0 +1,132 @@
+"""Optional preprocessing for ForMod.
+
+ForMod requires an ontology without equivalent concept or role names, repeated axioms and tautologies (X <= X).
+
+    python preprocess.py <name> [<new name>]
+
+reads workspace/<name>/<name>.owl and writes workspace/<new name>/ (default: <name>_pre) with
+  - <new name>.owl: every group of equivalent concept names (from the ELK classification) and of equivalent role
+    names (roles that include each other) replaced by one representative, repeated axioms and tautologies removed;
+  - the signature folders (sig, sig_*) with the names replaced in the same way;
+  - preprocess_map.json: the groups, the removed axioms, and for every changed axiom the input axioms it comes from.
+Modules computed on the new ontology are sub-ontologies of the new ontology.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+from src.tools import read_owl_lines, _role_cycles
+
+LOGICAL = ('SubClassOf(', 'EquivalentClasses(', 'SubObjectPropertyOf(', 'TransitiveObjectProperty(',
+           'EquivalentObjectProperties(')
+NAME = re.compile(r'<([^>]*)>')
+
+
+def concept_groups(taxonomy):
+    groups = []
+    with open(taxonomy) as f:
+        for row in f:
+            if row.startswith('EquivalentClasses(<') and row.count('(') == 1:
+                g = sorted(n for n in NAME.findall(row) if not n.startswith('owl:'))
+                if len(g) > 1:
+                    groups.append(g)
+    return groups
+
+
+def main(name, new):
+    src_dir, out_dir = f'workspace/{name}/', f'workspace/{new}/'
+    sources, removed = {}, []
+    lines = read_owl_lines(f'{src_dir}{name}.owl', strict=False, sources=sources, removed=removed)
+    os.makedirs(out_dir + 'data_preprocess', exist_ok=True)
+
+    taxonomy = src_dir + 'data_preprocess/subsumption_direct_terminology.owl'
+    if not os.path.exists(taxonomy):  # classify the axioms ForMod reads with the bundled ELK
+        taxonomy = out_dir + 'data_preprocess/source_taxonomy.owl'
+        with open(out_dir + 'data_preprocess/source_el.owl', 'w') as f:
+            f.writelines(lines)
+        subprocess.run(f'java {os.environ.get("FORMOD_ELK_JAVA_OPTS", "")} -jar pakages/elk-tools/elk-standalone.jar '
+                       f'-i {out_dir}data_preprocess/source_el.owl -c -o {taxonomy}', shell=True, check=True)
+    groups_c = concept_groups(taxonomy)
+    inclusions = [NAME.findall(a) for a in lines if a.startswith('SubObjectPropertyOf(<')]  # r <= s (no chains)
+    for a in lines:
+        if a.startswith('EquivalentObjectProperties('):
+            n = NAME.findall(a)
+            inclusions += [x for m in n[1:] for x in ([n[0], m], [m, n[0]])]
+    groups_r = _role_cycles([[f'<{p}>', f'<{q}>'] for p, q in (x for x in inclusions if len(x) == 2)])
+    rep = {n: g[0] for g in groups_c + groups_r for n in g[1:]}  # representative: first name in sorted order
+
+    def rename(text):
+        return NAME.sub(lambda m: f'<{rep.get(m.group(1), m.group(1))}>', text) if rep else text
+
+    out, origin, seen = [], {}, set()
+    dropped = [m for m in removed if 'repeated' in m or 'tautology' in m]
+    for line in lines:
+        if line.startswith('Declaration('):
+            names = NAME.findall(line)
+            if names and names[0] in rep:
+                continue
+        elif line.startswith(LOGICAL):
+            new_line = rename(line)
+            names = NAME.findall(new_line)
+            if line.startswith('Equivalent') and new_line.count('(') == 1:  # names only: drop repeated operands
+                names = list(dict.fromkeys(names))
+                new_line = f'{new_line.split("(")[0]}({" ".join(f"<{n}>" for n in names)})\n'
+                if len(names) < 2:
+                    dropped.append(f'tautology after merging: {sources.get(line, line.strip())}')
+                    continue
+            elif new_line.count('(') == 1 and len(names) == 2 and names[0] == names[1]:
+                dropped.append(f'tautology after merging: {sources.get(line, line.strip())}')
+                continue
+            if new_line in seen:
+                dropped.append(f'repeated after merging: {sources.get(line, line.strip())}')
+                origin[new_line].append(sources.get(line, line.strip()))
+                continue
+            seen.add(new_line)
+            if new_line != line or line in sources:
+                origin[new_line] = [sources.get(line, line.strip())]
+            line = new_line
+        out.append(line)
+
+    with open(f'{out_dir}{new}.owl', 'w') as f:
+        f.writelines(out)
+    local = {}
+    for n in rep:
+        k = re.split('[#/:]', n)[-1]
+        local[k] = rep[n] if k not in local else None
+    for d in sorted(os.listdir(src_dir)):
+        if d == 'sig' or d.startswith('sig_'):
+            os.makedirs(out_dir + d, exist_ok=True)
+            for fn in os.listdir(src_dir + d):
+                with open(f'{src_dir}{d}/{fn}', encoding='utf-8-sig') as f:
+                    rows = f.read().split('\n')
+                new_rows = []
+                for row in rows:
+                    tokens = []
+                    for t in row.split():
+                        bare = t.strip('<>')
+                        if bare in rep:  # full IRI
+                            t = t.replace(bare, rep[bare])
+                        elif local.get(bare):  # unique local name
+                            t = re.split('[#/:]', local[bare])[-1]
+                        if t not in tokens:
+                            tokens.append(t)
+                    new_rows.append(' '.join(tokens))
+                with open(f'{out_dir}{d}/{fn}', 'w') as f:
+                    f.write('\n'.join(new_rows))
+    with open(out_dir + 'preprocess_map.json', 'w') as f:
+        json.dump({'source': f'{src_dir}{name}.owl',
+                   'concept_groups': {g[0]: g for g in groups_c}, 'role_groups': {g[0]: g for g in groups_r},
+                   'removed': dropped,
+                   'changed_axioms': [{'axiom': a.strip(), 'from': o} for a, o in origin.items()],
+                   'note': 'axioms not listed under changed_axioms are written as in the source'}, f, indent=1)
+    print(f'{out_dir}{new}.owl: {len(groups_c)} concept and {len(groups_r)} role group(s) merged, '
+          f'{len(dropped)} axiom(s) removed, {len(origin)} axiom(s) changed; map: {out_dir}preprocess_map.json')
+    print(f'next: python ForMod.py {new} --init')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else sys.argv[1] + '_pre')
