@@ -2,7 +2,6 @@ package org.formod.protege;
 
 import java.awt.BorderLayout;
 import java.awt.Component;
-import java.awt.Cursor;
 import java.awt.FlowLayout;
 import java.awt.GridLayout;
 import java.io.File;
@@ -90,8 +89,17 @@ public class FormodView extends AbstractOWLViewComponent {
         }
     };
     private final OWLOntologyChangeListener changeListener = changes -> {
-        export = null;
-        shortNames = null;
+        Runnable invalidate = () -> {
+            Set<OWLOntology> closure = getOWLModelManager().getActiveOntology().getImportsClosure();
+            if (changes.stream().anyMatch(c -> closure.contains(c.getOntology()))) {
+                invalidateResults();
+            }
+        };
+        if (SwingUtilities.isEventDispatchThread()) {
+            invalidate.run();
+        } else {
+            SwingUtilities.invokeLater(invalidate);
+        }
     };
 
     @Override
@@ -172,6 +180,7 @@ public class FormodView extends AbstractOWLViewComponent {
         getOWLModelManager().removeListener(modelListener);
         getOWLModelManager().removeOntologyChangeListener(changeListener);
         FormodEngine en = engine;
+        engine = null;
         if (en != null) {
             en.cancel();
         }
@@ -179,9 +188,30 @@ public class FormodView extends AbstractOWLViewComponent {
 
     // ---- signature ------------------------------------------------------------------------
 
-    private void ontologyChanged() {
-        export = null;
+    private void invalidateResults() {
+        if (engine != null) {
+            engine.cancel();
+            engine = null;
+        }
+        export = resultExport = null;
+        exported = null;
         shortNames = null;
+        result = null;
+        modules.clear();
+        axioms.clear();
+        setBusy(false);
+        status.setText(" ");
+        status.setToolTipText(null);
+    }
+
+    private void ontologyChanged() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater(this::ontologyChanged);
+            return;
+        }
+        invalidateResults();
+        concepts.clear();
+        roles.clear();
         OWLOntology o = getOWLModelManager().getActiveOntology();
         boolean roleAxioms = false;
         for (OWLOntology x : o.getImportsClosure()) {
@@ -225,7 +255,11 @@ public class FormodView extends AbstractOWLViewComponent {
 
     /** Adds a class or object property named by IRI, {@code <IRI>}, rendering or short name. */
     boolean add(String text) {
-        OWLEntity e = resolve(text);
+        return add(text, -1);
+    }
+
+    private boolean add(String text, int row) {
+        OWLEntity e = resolve(text, row);
         if (e == null) {
             return false;
         }
@@ -236,7 +270,7 @@ public class FormodView extends AbstractOWLViewComponent {
         return true;
     }
 
-    private OWLEntity resolve(String text) {
+    private OWLEntity resolve(String text, int row) {
         String w = text.length() > 1 && (text.startsWith("<") && text.endsWith(">") || text.startsWith("'") && text.endsWith("'")
                 || text.startsWith("\"") && text.endsWith("\"")) ? text.substring(1, text.length() - 1) : text;
         OWLModelManager mm = getOWLModelManager();
@@ -248,7 +282,7 @@ public class FormodView extends AbstractOWLViewComponent {
                 }
             }
         }
-        if (found.isEmpty()) {  // Protégé's rendering (label), through its own index
+        if (row < 0 && found.isEmpty()) {  // Protégé's rendering (label), through its own index
             for (String r : List.of(w, "'" + w + "'")) {
                 OWLEntity c = mm.getOWLEntityFinder().getOWLClass(r), p = mm.getOWLEntityFinder().getOWLObjectProperty(r);
                 if (c != null) {
@@ -265,7 +299,9 @@ public class FormodView extends AbstractOWLViewComponent {
                 for (OWLOntology o : mm.getActiveOntology().getImportsClosure()) {
                     for (OWLEntity e : o.getSignature()) {
                         if ((e.isOWLClass() || e.isOWLObjectProperty()) && !e.isBuiltIn()) {
-                            shortNames.computeIfAbsent(e.getIRI().getShortForm(), k -> new LinkedHashSet<>()).add(e);
+                            String iri = e.getIRI().toString();
+                            int cut = Math.max(iri.lastIndexOf(':'), Math.max(iri.lastIndexOf('/'), iri.lastIndexOf('#')));
+                            shortNames.computeIfAbsent(iri.substring(cut + 1), k -> new LinkedHashSet<>()).add(e);
                         }
                     }
                 }
@@ -273,6 +309,12 @@ public class FormodView extends AbstractOWLViewComponent {
             found.addAll(shortNames.getOrDefault(w, Set.of()));
         }
         found.removeIf(OWLEntity::isBuiltIn);
+        if (found.size() > 1 && found.stream().map(OWLEntity::getIRI).distinct().count() == 1) {
+            if (row < 0) {
+                throw new IllegalArgumentException("'" + text + "' is both a class and a role. Use Add selected entity or a signature file.");
+            }
+            found.removeIf(e -> e.isOWLClass() != (row == 0));
+        }
         if (found.size() > 1) {
             throw new IllegalArgumentException("'" + text + "' is ambiguous; use the full IRI: "
                     + found.stream().map(e -> e.getIRI().toString()).collect(Collectors.joining(", ")));
@@ -288,9 +330,10 @@ public class FormodView extends AbstractOWLViewComponent {
         try {
             List<String> lines = Files.readAllLines(fc.getSelectedFile().toPath(), StandardCharsets.UTF_8);
             List<String> missing = new ArrayList<>();
-            for (String line : lines.subList(0, Math.min(2, lines.size()))) {  // line 1 concepts, line 2 roles
+            for (int row = 0; row < Math.min(2, lines.size()); row++) {
+                String line = lines.get(row);
                 for (String n : line.replace("﻿", "").trim().split("\\s+")) {
-                    if (!n.isEmpty() && !add(n)) {
+                    if (!n.isEmpty() && !add(n, row)) {
                         missing.add(n);
                     }
                 }
@@ -325,24 +368,15 @@ public class FormodView extends AbstractOWLViewComponent {
         OWLOntology o = mm.getActiveOntology();
         long t0 = System.nanoTime();
         clicked = t0;
-        if (export == null || exported != o) {  // rebuilt only after a change of the ontology
-            setCursor(Cursor.getPredefinedCursor(Cursor.WAIT_CURSOR));
-            try {
-                export = new OntologyExport(o);
-                exported = o;
-            } finally {
-                setCursor(null);
-            }
-        }
-        OntologyExport ex = export;
+        OntologyExport cached = exported == o ? export : null;
+        List<OntologyExport.Part> input = cached == null ? OntologyExport.snapshot(o) : null;
         String doc = String.valueOf(mm.getOWLOntologyManager().getOntologyDocumentIRI(o));
-        String name = FormodEngine.cacheName(doc, o.getOntologyID() + " " + doc);  // no Guava: Protégé's is older
+        String name = FormodEngine.cacheName(doc, o.isAnonymous() ? doc : o.getOntologyID() + " " + doc);
         List<String> c = entities(concepts), r = entities(roles);
         modules.clear();
         axioms.clear();
         result = null;
         log.setText("");
-        append(String.format("[plugin] %d axioms exported in %.1f s", ex.axiomCount, (System.nanoTime() - t0) / 1e9));
         FormodEngine en = new FormodEngine(s, line -> SwingUtilities.invokeLater(() -> append(line)));
         engine = en;
         setBusy(true);
@@ -353,26 +387,40 @@ public class FormodView extends AbstractOWLViewComponent {
             long w0 = System.nanoTime();
             SwingUtilities.invokeLater(() -> append(String.format("[plugin] T+%.2f s worker started", (w0 - clicked) / 1e9)));
             try {
-                res = en.run(ex, name, c, r);
-            } catch (Exception e) {
+                // Only an isolated manager and the immutable snapshot are used off the EDT.
+                OntologyExport ex = cached != null ? cached
+                        : new OntologyExport(OWLManager.createOWLOntologyManager().createOntology(), input);
+                double seconds = (System.nanoTime() - t0) / 1e9;
+                SwingUtilities.invokeLater(() -> {
+                    if (engine == en) {
+                        export = ex;
+                        exported = o;
+                        append(String.format("[plugin] %d axioms exported in %.2f s", ex.axiomCount, seconds));
+                    }
+                });
+                if (!en.isCancelled()) {
+                    res = en.run(ex, name, c, r);
+                }
+            } catch (Exception | StackOverflowError e) {
                 failure = e.getMessage() == null ? e.toString() : e.getMessage();
-            }
-            if (failure != null && en.isCancelled()) {
-                res = new FormodEngine.Result();
-                res.status = "cancelled";
             }
             FormodEngine.Result fres = res;
             String ffail = failure;
-            SwingUtilities.invokeLater(() -> finished(en, ex, fres, ffail));
+            SwingUtilities.invokeLater(() -> finished(en, export, fres, ffail));
         }, "formod-run");
         worker.setDaemon(true);
         worker.start();
     }
 
     private void finished(FormodEngine en, OntologyExport ex, FormodEngine.Result res, String failure) {
+        if (engine != en) {
+            return; // ontology changed or the view was disposed
+        }
         append(String.format("[plugin] T+%.2f s finished, showing results", (System.nanoTime() - clicked) / 1e9));
-        if (engine == en) {
-            engine = null;
+        engine = null;
+        if (en.isCancelled()) {
+            res = new FormodEngine.Result();
+            res.status = "cancelled";
         }
         setBusy(false);
         if (res == null) {
@@ -409,8 +457,9 @@ public class FormodView extends AbstractOWLViewComponent {
         for (String line : m.lines) {
             OWLAxiom ax = resultExport.axiom(line);
             List<String> from = result.changed.get(OntologyExport.normalize(line));
-            axioms.addElement(ax != null ? getOWLModelManager().getRendering(ax)
-                    : line + (from != null ? "    [preprocessed, from " + String.join(" ; ", from) + "]" : "    [not in the ontology]"));
+            String text = ax != null ? getOWLModelManager().getRendering(ax) : line;
+            axioms.addElement(text + (from != null ? "    [preprocessed, from " + String.join(" ; ", from) + "]"
+                    : ax == null ? "    [not in the ontology]" : ""));
         }
         create.setEnabled(true);
         save.setEnabled(true);

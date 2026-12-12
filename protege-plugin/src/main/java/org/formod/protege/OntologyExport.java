@@ -36,6 +36,11 @@ public final class OntologyExport {
             AxiomType.SUB_OBJECT_PROPERTY, AxiomType.SUB_PROPERTY_CHAIN_OF,
             AxiomType.TRANSITIVE_OBJECT_PROPERTY, AxiomType.EQUIVALENT_OBJECT_PROPERTIES);
 
+    // Unsupported expressions can occur inside an otherwise supported axiom type.
+    private static final java.util.regex.Pattern OUTSIDE_EL = java.util.regex.Pattern.compile(
+            "[ (](?:Data\\w+|Object(?:UnionOf|ComplementOf|AllValuesFrom|OneOf|HasValue|HasSelf|InverseOf|"
+            + "(?:Min|Max|Exact)Cardinality))\\(");
+
     private final StringWriter buffer = new StringWriter();
     private final FunctionalSyntaxObjectRenderer renderer;
     private final Map<String, OWLAxiom> index = new HashMap<>();
@@ -45,7 +50,28 @@ public final class OntologyExport {
     final int axiomCount;
     final boolean roleAxioms;
 
+    // Copy the collections on the model thread. OWL entities and axioms are immutable.
+    static final class Part {
+        final java.util.List<OWLEntity> signature;
+        final java.util.List<OWLAxiom> logical;
+
+        Part(OWLOntology o) {
+            signature = new java.util.ArrayList<>(o.getSignature());
+            logical = new java.util.ArrayList<>(o.getLogicalAxioms());
+        }
+    }
+
+    static java.util.List<Part> snapshot(OWLOntology root) {
+        java.util.List<Part> parts = new java.util.ArrayList<>();
+        root.getImportsClosure().forEach(o -> parts.add(new Part(o)));
+        return parts;
+    }
+
     public OntologyExport(OWLOntology root) {
+        this(root, snapshot(root));
+    }
+
+    OntologyExport(OWLOntology root, java.util.List<Part> parts) {
         renderer = new FunctionalSyntaxObjectRenderer(root, new FunctionalSyntaxDocumentFormat(), buffer);
         DefaultPrefixManager none = new DefaultPrefixManager();
         none.clear();  // full IRIs everywhere: names in the file, the signature and the results agree
@@ -53,19 +79,25 @@ public final class OntologyExport {
         OWLDataFactory df = root.getOWLOntologyManager().getOWLDataFactory();
         TreeSet<String> declarations = new TreeSet<>(), axioms = new TreeSet<>();
         boolean roles = false;
-        for (OWLOntology o : root.getImportsClosure()) {
-            for (OWLEntity e : o.getSignature()) {
+        for (Part part : parts) {
+            for (OWLEntity e : part.signature) {
                 if ((e.isOWLClass() || e.isOWLObjectProperty()) && !e.isBuiltIn()) {
                     declarations.add(render(df.getOWLDeclarationAxiom(e)));
                 }
             }
-            for (OWLAxiom ax : o.getLogicalAxioms()) {
+            for (OWLAxiom ax : part.logical) {
                 String line = TYPES.contains(ax.getAxiomType()) ? render(ax.getAxiomWithoutAnnotations()) : null;
-                if (line == null || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
+                if (line == null || OUTSIDE_EL.matcher(line).find() || line.indexOf('\n') >= 0 || line.indexOf('\r') >= 0) {
                     skipped.merge(ax.getAxiomType().getName(), 1, Integer::sum);
                     continue;
                 }
                 roles |= !ax.isOfType(AxiomType.SUBCLASS_OF, AxiomType.EQUIVALENT_CLASSES);
+                // The CLI's normal-form checks and built-in IDs use these spellings.
+                if (line.contains("<http://www.w3.org/2002/07/owl#")) {
+                    for (String builtIn : java.util.List.of("Thing", "Nothing", "topObjectProperty", "bottomObjectProperty")) {
+                        line = line.replace("<http://www.w3.org/2002/07/owl#" + builtIn + ">", "owl:" + builtIn);
+                    }
+                }
                 axioms.add(line);
                 index.putIfAbsent(normalize(line), ax);
             }

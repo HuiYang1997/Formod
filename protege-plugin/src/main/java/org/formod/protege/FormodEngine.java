@@ -63,6 +63,8 @@ public final class FormodEngine {
 
     private final Settings settings;
     private final Consumer<String> log;
+    private static final boolean PROCESS_GROUP = Files.isExecutable(Path.of("/usr/bin/setsid"))
+            && Files.isExecutable(Path.of("/bin/kill"));
     private volatile Process process;
     private volatile boolean cancelled;
 
@@ -99,6 +101,13 @@ public final class FormodEngine {
         if (concepts.isEmpty() && roles.isEmpty()) {
             throw new IllegalArgumentException("the signature is empty");
         }
+        // The current ForMod reader counts '(' inside IRIs and even strips Annotation(...) there.
+        Matcher unsafe = Pattern.compile("<[^>\\n]*+>").matcher(export.text);
+        while (unsafe.find()) {
+            if (unsafe.group().indexOf('(') >= 0) {
+                throw new IllegalArgumentException("ForMod cannot reliably parse '(' inside an IRI: " + unsafe.group());
+            }
+        }
         for (String n : concat(concepts, roles)) {
             if (n.isEmpty() || n.matches(".*[\\s<>].*")) {
                 throw new IllegalArgumentException("not a usable name: '" + n + "'");
@@ -106,6 +115,21 @@ public final class FormodEngine {
         }
         Path staging = home.resolve("workspace").resolve(".protege");
         Files.createDirectories(staging);
+        // The export, cache record and preprocessing map all belong to this name.
+        try (var channel = java.nio.channels.FileChannel.open(staging.resolve(name + ".lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+                var lock = channel.tryLock()) {
+            if (lock != null) {
+                return runLocked(export, name, concepts, roles, home, staging);
+            }
+        } catch (java.nio.channels.OverlappingFileLockException busy) {
+            // Another view in this JVM already owns the lock.
+        }
+        throw new IOException("Another ForMod run is using " + name + ". Try again when it finishes.");
+    }
+
+    private Result runLocked(OntologyExport export, String name, Collection<String> concepts, Collection<String> roles,
+            Path home, Path staging) throws IOException, InterruptedException {
         Path owl = staging.resolve(name + ".owl");
         byte[] bytes = export.text.getBytes(StandardCharsets.UTF_8);
         if (!Files.exists(owl) || !Arrays.equals(Files.readAllBytes(owl), bytes)) {
@@ -128,8 +152,13 @@ public final class FormodEngine {
             List<String> out = new ArrayList<>();
             int code = python(home, out, "run.py", owl.toString(), sig.toString(), "--name", name, "--out", result.outDir.toString());
             if (code != 0 && !cancelled && !Files.exists(result.outDir.resolve("summary.csv"))
-                    && out.stream().anyMatch(l -> l.contains("run init again") || l.contains("is not initialised"))) {
+                    && out.stream().anyMatch(l -> l.contains("run init again") || l.contains("is not initialised")
+                            || l.startsWith("preprocessing cache ") && l.endsWith("rerun with --init"))) {
                 init(home, owl, name, result);  // the cache was replaced meanwhile (e.g. by the command line)
+                // ForMod.py may already have populated .formod in the failed output directory.
+                if (Files.exists(result.outDir)) {
+                    result.outDir = result.outDir.resolveSibling("protege_" + stamp + "_retry");
+                }
                 code = python(home, out, "run.py", owl.toString(), sig.toString(), "--name", name, "--out", result.outDir.toString());
             }
             if (cancelled) {
@@ -143,6 +172,10 @@ public final class FormodEngine {
             long r0 = System.nanoTime();
             read(home, name, result);
             log.accept(String.format("[plugin] results read: %.2f s", (System.nanoTime() - r0) / 1e9));
+            if (cancelled) {
+                result = new Result();
+                result.status = "cancelled";
+            }
             return result;
         } finally {
             deleteTree(sigDir);
@@ -182,9 +215,12 @@ public final class FormodEngine {
                 && json.matches("(?s).*\"el_plus\"\\s*:\\s*" + settings.elPlus + "\\b.*");
     }
 
+    // Possessive repetition keeps long JSON strings off the regex recursion stack.
+    private static final String STRING = "\"(?:[^\"\\\\]|\\\\.)*+\"";
+
     private static String field(String json, String key) {
-        Matcher m = Pattern.compile("\"" + key + "\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(json);
-        return m.find() ? m.group(1) : null;
+        Matcher m = Pattern.compile("\"" + key + "\"\\s*:\\s*(" + STRING + ")").matcher(json);
+        return m.find() ? unquote(m.group(1)) : null;
     }
 
     private void read(Path home, String name, Result r) throws IOException {
@@ -225,10 +261,11 @@ public final class FormodEngine {
             for (String key : List.of("concept_groups", "role_groups")) {  // "<kept>": ["<kept>", "<merged>", ...]
                 int k = json.indexOf("\"" + key + "\"");
                 int end = k < 0 ? -1 : json.indexOf("}", k);
-                Matcher g = Pattern.compile("\\[([^\\]]*)\\]").matcher(k < 0 ? "" : json.substring(k, end));
+                Matcher g = Pattern.compile(":\\s*\\[((?:" + STRING + "|[\\s,])*+)\\]")
+                        .matcher(k < 0 ? "" : json.substring(k, end));
                 while (g.find()) {
                     List<String> names = new ArrayList<>();
-                    Matcher q = Pattern.compile("\"(?:[^\"\\\\]|\\\\.)*\"").matcher(g.group(1));
+                    Matcher q = Pattern.compile(STRING).matcher(g.group(1));
                     while (q.find()) {
                         names.add(unquote(q.group()));
                     }
@@ -238,11 +275,11 @@ public final class FormodEngine {
                 }
             }
             int at = json.indexOf("\"changed_axioms\"");
-            Matcher m = Pattern.compile("\\{\\s*\"axiom\"\\s*:\\s*(\"(?:[^\"\\\\]|\\\\.)*\")\\s*,\\s*\"from\"\\s*:\\s*\\[(.*?)\\]\\s*\\}",
+            Matcher m = Pattern.compile("\\{\\s*\"axiom\"\\s*:\\s*(" + STRING + ")\\s*,\\s*\"from\"\\s*:\\s*\\[(.*?)\\]\\s*\\}",
                     Pattern.DOTALL).matcher(json);
             while (at >= 0 && m.find(at)) {
                 List<String> from = new ArrayList<>();
-                Matcher s = Pattern.compile("\"(?:[^\"\\\\]|\\\\.)*\"").matcher(m.group(2));
+                Matcher s = Pattern.compile(STRING).matcher(m.group(2));
                 while (s.find()) {
                     from.add(unquote(s.group()));
                 }
@@ -279,6 +316,9 @@ public final class FormodEngine {
         cmd.addAll(Arrays.asList(args));
         log.accept("$ " + String.join(" ", cmd));
         long t0 = System.nanoTime();
+        if (PROCESS_GROUP) {
+            cmd.add(0, "/usr/bin/setsid");
+        }
         ProcessBuilder pb = new ProcessBuilder(cmd).directory(home.toFile()).redirectErrorStream(true);
         pb.environment().put("FORMOD_TIMEOUT", String.valueOf(settings.timeoutS));
         pb.environment().put("PYTHONIOENCODING", "utf-8");
@@ -300,6 +340,7 @@ public final class FormodEngine {
         }
         try {
             int code = p.waitFor();
+            process = null;
             log.accept(String.format("[plugin] %s %s: %.2f s", args[0], args.length > 1 && args[1].equals("init") ? "init" : "run",
                     (System.nanoTime() - t0) / 1e9));
             return code;
@@ -320,12 +361,18 @@ public final class FormodEngine {
         if (p == null) {
             return;
         }
-        List<ProcessHandle> all = p.descendants().collect(Collectors.toList());
-        all.add(p.toHandle());
-        all.forEach(ProcessHandle::destroy);
         Thread killer = new Thread(() -> {
+            List<ProcessHandle> all = p.descendants().collect(Collectors.toList());
+            all.add(p.toHandle());
+            all.forEach(ProcessHandle::destroy);
             try {
+                // A reparented child can still hold stdout open after Python exits.
+                if (PROCESS_GROUP) {
+                    new ProcessBuilder("/bin/kill", "-KILL", "--", "-" + p.pid()).start().waitFor();
+                }
                 p.waitFor(2, TimeUnit.SECONDS);
+            } catch (IOException ignored) {
+                // Fall back to the handles above.
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
