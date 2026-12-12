@@ -22,7 +22,7 @@ The plugin flattens the imports closure and sorts and deduplicates the unannotat
 
 Limits are those of ForMod (main README): axioms must be in EL normal form, EL+ mode rejects role chains such as `r ∘ s ⊑ r` (GALEN: untick EL+), and the ForMod folder must have a space-free path because the plugin writes results below it. Avoid `(` in IRIs. Each query loads the cache again (roughly 1 s for GALEN and 5 s for NCI here). Recovery can repeat init and retry the query. The step timeout covers module extraction and SAT, excluding initialization and loading.
 
-Use a separate cache name for simultaneous command-line work. Tested with Protégé 5.6.7 on Linux and on Windows (Python 3.12 for Windows; there a run takes about twice as long). Cancellation stops Python and the Java helpers it started; on Linux it stops their whole process group.
+Use a separate cache name for simultaneous command-line work. Tested with Protégé 5.6.7 on Linux and on Windows (Python 3.12 for Windows; there a run takes about twice as long). Cancel stops the process group when /usr/bin/setsid and /bin/kill are available. Elsewhere it requests termination of Python and the descendants it has seen. A child that detaches between checks can survive and keep the query waiting by holding the output pipe open.
 
 Files: the exported ontology is `workspace/.protege/<name>.owl`, the cache `workspace/<name>/` (`<name>_pre` with Preprocess), the results `workspace/<name>/results/protege_<time>/`, with `<name>` made from the ontology's file name and a hash.
 

@@ -160,6 +160,8 @@ public class FormodView extends AbstractOWLViewComponent {
         };
         concepts.addListDataListener(signature);
         roles.addListDataListener(signature);
+        elPlus.addItemListener(e -> clearQuery());
+        preprocess.addItemListener(e -> clearQuery());
         run.addActionListener(e -> compute());
         cancel.addActionListener(e -> {
             FormodEngine en = engine;

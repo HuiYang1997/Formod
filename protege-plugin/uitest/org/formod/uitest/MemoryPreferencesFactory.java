@@ -35,7 +35,9 @@ public class MemoryPreferencesFactory implements PreferencesFactory {
         @Override protected void putSpi(String k, String v) { values.put(k, v); }
         @Override protected String getSpi(String k) { return values.get(k); }
         @Override protected void removeSpi(String k) { values.remove(k); }
-        @Override protected void removeNodeSpi() { }
+        @Override protected void removeNodeSpi() {
+            ((Node) parent()).children.remove(name());
+        }
         @Override protected String[] keysSpi() { return values.keySet().toArray(new String[0]); }
         @Override protected String[] childrenNamesSpi() { return children.keySet().toArray(new String[0]); }
         @Override protected AbstractPreferences childSpi(String n) { return children.computeIfAbsent(n, x -> new Node(this, x)); }

@@ -98,6 +98,9 @@ public class Driver implements BundleActivator {
                     kit = (OWLEditorKit) k;
                 }
             }
+            if (kit == null && i % 20 == 19) {
+                dialogs();  // e.g. the plugin update dialog can hold back the workspace of a large ontology
+            }
             Thread.sleep(500);
         }
         if (kit == null) {

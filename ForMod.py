@@ -32,6 +32,7 @@ import threading
 import csv
 import json
 import shutil
+import shlex
 import subprocess
 import hashlib
 import traceback
@@ -95,9 +96,9 @@ class MemoryMonitor:
         self.thread = None
         self.process = _process()
     
-    def _monitor(self):
+    def _monitor(self, owner):
         """Background thread function to continuously monitor memory."""
-        while self.monitoring:
+        while self.monitoring and owner.is_alive():
             try:
                 self.current_memory = self.process.memory_info().rss / 1024 / 1024  # MB
                 if self.current_memory > self.peak_memory:
@@ -110,7 +111,7 @@ class MemoryMonitor:
         """Start monitoring memory usage."""
         self.peak_memory = self.process.memory_info().rss / 1024 / 1024  # MB
         self.monitoring = True
-        self.thread = threading.Thread(target=self._monitor, daemon=True)
+        self.thread = threading.Thread(target=self._monitor, args=(threading.current_thread(),), daemon=True)
         self.thread.start()
     
     def stop(self):
@@ -1174,6 +1175,13 @@ class dominant_ini(trace_inference):
             queries = [k for k in self.owl2ind.keys() if len(k.split(" "))==2]
             f.write('\n'.join(queries) + '\n')
 
+        # A thread timeout cannot interrupt a blocking wait for Java without psutil.
+        def remaining():
+            seconds = self.deadline - time.monotonic()
+            if seconds <= 0:
+                raise subprocess.TimeoutExpired(java_numjust, FORMOD_TIMEOUT)
+            return seconds
+
         # compute dominance
         path_result = self.run_dir + 'filter_result.txt'
         # FIX: filter_result.txt is shared by all signatures; remove it first so that a failed java call raises
@@ -1181,21 +1189,30 @@ class dominant_ini(trace_inference):
         if os.path.exists(path_result):
             os.remove(path_result)
         # FIX: optional JVM options for the helper JVM (env FORMOD_NUMJUST_JAVA_OPTS, e.g. -Xmx2g); default: none, as before.
-        java_numjust = ['java', *os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', '').split(),
+        opts = shlex.shlex(os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', ''), posix=True)
+        opts.whitespace_split = True
+        opts.commenters = opts.escape = ''  # quoted values, literal Windows paths, no shell
+        java_numjust = ['java', *opts,
                         '-jar', 'pakages/numjust/numOfJust.jar', path_owl, path_sub, path_result]
         if queries:
-            subprocess.run(java_numjust, stdout=subprocess.DEVNULL)  # its standard output is not used
+            first = subprocess.run(java_numjust, timeout=remaining(), stdout=subprocess.DEVNULL)
+            if first.returncode and os.path.exists(path_result):
+                os.remove(path_result)  # the helper opens its output before processing the queries
         else:  # FIX: no pair to check; the helper would throw ArrayIndexOutOfBoundsException on the empty query file
             open(path_result, 'w').close()
-        # FIX: the helper JVM occasionally fails to start on a loaded node; retry up to 2 times, showing the full
-        # java output, before giving up (-> FileNotFoundError below -> status 'error' for this signature).
+        # Show the last 30 lines from each retry even when debug logging is disabled.
         for attempt in (1, 2):
             if os.path.exists(path_result):
                 break
-            say(f'WARNING: numOfJust wrote no {path_result}; retry {attempt} with full output', flush=True)
-            time.sleep(attempt)
-            shown = subprocess.run(java_numjust, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            print('\n'.join(shown.stdout.splitlines()[-30:]), flush=True)
+            say(f'WARNING: numOfJust wrote no {path_result}; retry {attempt} (last 30 lines)', flush=True)
+            time.sleep(min(attempt, remaining()))
+            shown = subprocess.run(java_numjust, timeout=remaining(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='backslashreplace')
+            say('\n'.join(shown.stdout.splitlines()[-30:]), flush=True)
+            if shown.returncode:
+                if os.path.exists(path_result):
+                    os.remove(path_result)
+                if attempt == 2:
+                    raise RuntimeError(f'numOfJust exited with status {shown.returncode}')
         # onto = ol.get_ontology(path_owl).load()
         # print(list(onto.classes()))
 
@@ -2340,8 +2357,9 @@ def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, ver
         shutil.rmtree(f'{m.query_path}/{k}', ignore_errors=True)
         s_t_k = time.time()
         try:
+            m.deadline = time.monotonic() + FORMOD_TIMEOUT
             t_ch, t_cnf = m.main(str(k), type)
-        except FunctionTimedOut:
+        except (FunctionTimedOut, subprocess.TimeoutExpired):
             # FIX: a timeout used to drop the signature without any trace; record it.
             time_out_list.append(k)
             _wait_for_worker_threads(stop_children=True)
