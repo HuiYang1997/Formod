@@ -14,7 +14,7 @@ Copy the jar into the `plugins/` folder of Protégé and restart it. The view is
 ## Use
 
 1. Set **ForMod folder** to this repository (the folder with `run.py`) and **Python** to the interpreter with the requirements installed (default `python3`, `python` on Windows). `FORMOD_HOME` sets the default folder.
-2. Add concept and role names: select an entity in Protégé and press **Add selected entity**, or type names (full IRI, label or short name; a label with spaces in quotes, e.g. `'heart disease'`) and press Enter, or **Load signature file…** (the format of the main README).
+2. Add concept and role names: select an entity in Protégé and press **Add selected entity**, or type names (full IRI, label or short name; a label with spaces in quotes, e.g. `'heart disease'`) and press Enter, or **Load signature file…** (the format of the main README). Switching ontologies clears the signature. Editing it cancels the current query and clears its results.
 3. **Compute modules**. The plugin runs `run.py init` before the query if the cache is missing or the exported bytes, **EL+** or **Preprocess** changed. Check **EL+** after editing role axioms. The default is set when the ontology becomes active. Use **Preprocess** for equivalent names, remaining repeated axioms or tautologies.
 4. **Results** lists the ForMod module and the pseudo-minimal modules; select one to see its axioms. **Create ontology from module** makes a new ontology of these axioms in Protégé, **Save module as…** writes it in functional syntax. **Log** shows the output of `run.py` and the time of each step.
 

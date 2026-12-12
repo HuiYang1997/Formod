@@ -153,6 +153,13 @@ public class FormodView extends AbstractOWLViewComponent {
         main.setResizeWeight(0.35);
         add(main, BorderLayout.CENTER);
 
+        javax.swing.event.ListDataListener signature = new javax.swing.event.ListDataListener() {
+            public void intervalAdded(javax.swing.event.ListDataEvent e) { clearQuery(); }
+            public void intervalRemoved(javax.swing.event.ListDataEvent e) { clearQuery(); }
+            public void contentsChanged(javax.swing.event.ListDataEvent e) { clearQuery(); }
+        };
+        concepts.addListDataListener(signature);
+        roles.addListDataListener(signature);
         run.addActionListener(e -> compute());
         cancel.addActionListener(e -> {
             FormodEngine en = engine;
@@ -189,13 +196,18 @@ public class FormodView extends AbstractOWLViewComponent {
     // ---- signature ------------------------------------------------------------------------
 
     private void invalidateResults() {
+        export = null;
+        exported = null;
+        shortNames = null;
+        clearQuery();
+    }
+
+    private void clearQuery() {
         if (engine != null) {
             engine.cancel();
             engine = null;
         }
-        export = resultExport = null;
-        exported = null;
-        shortNames = null;
+        resultExport = null;
         result = null;
         modules.clear();
         axioms.clear();
@@ -212,6 +224,8 @@ public class FormodView extends AbstractOWLViewComponent {
         invalidateResults();
         concepts.clear();
         roles.clear();
+        names.setText("");
+        log.setText("");
         OWLOntology o = getOWLModelManager().getActiveOntology();
         boolean roleAxioms = false;
         for (OWLOntology x : o.getImportsClosure()) {
@@ -271,8 +285,9 @@ public class FormodView extends AbstractOWLViewComponent {
     }
 
     private OWLEntity resolve(String text, int row) {
-        String w = text.length() > 1 && (text.startsWith("<") && text.endsWith(">") || text.startsWith("'") && text.endsWith("'")
-                || text.startsWith("\"") && text.endsWith("\"")) ? text.substring(1, text.length() - 1) : text;
+        String w = text.length() > 1 && (text.startsWith("<") && text.endsWith(">")
+                || row < 0 && (text.startsWith("'") && text.endsWith("'")
+                || text.startsWith("\"") && text.endsWith("\""))) ? text.substring(1, text.length() - 1) : text;
         OWLModelManager mm = getOWLModelManager();
         Set<OWLEntity> found = new LinkedHashSet<>();
         for (OWLOntology o : mm.getActiveOntology().getImportsClosure()) {  // full IRI: index lookup
@@ -377,7 +392,12 @@ public class FormodView extends AbstractOWLViewComponent {
         axioms.clear();
         result = null;
         log.setText("");
-        FormodEngine en = new FormodEngine(s, line -> SwingUtilities.invokeLater(() -> append(line)));
+        java.util.function.Consumer<String> progress = line -> SwingUtilities.invokeLater(() -> {
+            if (engine != null && clicked == t0) {
+                append(line);
+            }
+        });
+        FormodEngine en = new FormodEngine(s, progress);
         engine = en;
         setBusy(true);
         status.setText("running…");
@@ -385,7 +405,7 @@ public class FormodView extends AbstractOWLViewComponent {
             FormodEngine.Result res = null;
             String failure = null;
             long w0 = System.nanoTime();
-            SwingUtilities.invokeLater(() -> append(String.format("[plugin] T+%.2f s worker started", (w0 - clicked) / 1e9)));
+            progress.accept(String.format("[plugin] T+%.2f s worker started", (w0 - t0) / 1e9));
             try {
                 // Only an isolated manager and the immutable snapshot are used off the EDT.
                 OntologyExport ex = cached != null ? cached

@@ -1181,10 +1181,10 @@ class dominant_ini(trace_inference):
         if os.path.exists(path_result):
             os.remove(path_result)
         # FIX: optional JVM options for the helper JVM (env FORMOD_NUMJUST_JAVA_OPTS, e.g. -Xmx2g); default: none, as before.
-        java_numjust = f"java {os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', '')} -jar pakages/numjust/numOfJust.jar {path_owl} {path_sub} {path_result}"
-        command = f"{java_numjust} > {os.devnull}"  # its standard output is not used
+        java_numjust = ['java', *os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', '').split(),
+                        '-jar', 'pakages/numjust/numOfJust.jar', path_owl, path_sub, path_result]
         if queries:
-            os.system(command)
+            subprocess.run(java_numjust, stdout=subprocess.DEVNULL)  # its standard output is not used
         else:  # FIX: no pair to check; the helper would throw ArrayIndexOutOfBoundsException on the empty query file
             open(path_result, 'w').close()
         # FIX: the helper JVM occasionally fails to start on a loaded node; retry up to 2 times, showing the full
@@ -1194,7 +1194,7 @@ class dominant_ini(trace_inference):
                 break
             say(f'WARNING: numOfJust wrote no {path_result}; retry {attempt} with full output', flush=True)
             time.sleep(attempt)
-            shown = subprocess.run(java_numjust, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            shown = subprocess.run(java_numjust, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             print('\n'.join(shown.stdout.splitlines()[-30:]), flush=True)
         # onto = ol.get_ontology(path_owl).load()
         # print(list(onto.classes()))
@@ -2191,11 +2191,11 @@ def _sig_ids(sig_path, start=None, end=None):
 
 
 def _wait_for_worker_threads(max_wait=300, stop_children=False):
-    # FIX: func_timeout only *asks* its worker thread to stop; if that thread is blocked in os.system (the
+    # FIX: func_timeout only *asks* its worker thread to stop; if that thread is blocked in subprocess.run (the
     # numOfJust JVM) it keeps running on the shared object `m` and the shared filter_* files while the next
     # signature starts. Wait until the timed-out worker is really gone before continuing.
     deadline = time.time() + max_wait
-    if stop_children:  # after a timeout the worker is usually blocked in os.system (numOfJust JVM): stop it
+    if stop_children:  # after a timeout the worker is usually blocked in subprocess.run (numOfJust JVM): stop it
         try:
             import psutil
             for c in psutil.Process().children(recursive=True):

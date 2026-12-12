@@ -77,7 +77,8 @@ def init(owl, el_plus, pre, name0=None):
                                                            'axioms or tautologies, rerun with --preprocess)'))
     with open(record, 'w') as f:
         json.dump({'source': os.path.abspath(owl), 'sha1': digest, 'use': name, 'el_plus': el_plus,
-                   'cache_sha1': cache_sha1(name)}, f)
+                   'cache_sha1': cache_sha1(name),
+                   'map_sha1': sha1(os.path.join(d + '_pre', 'preprocess_map.json')) if pre else None}, f)
     print(f'ready: python run.py {owl}{" --name " + name0 if name0 else ""} <signature file or folder>')
 
 
@@ -107,6 +108,10 @@ def run(owl, target, name, out):
     name, el_plus = rec['use'], rec['el_plus']
     if not rec.get('cache_sha1') or rec['cache_sha1'] != cache_sha1(name):
         sys.exit(f'cache {name} changed or missing: run init again')
+    if name != base:
+        mapping = os.path.join(HERE, 'workspace', name, 'preprocess_map.json')
+        if not os.path.isfile(mapping) or rec.get('map_sha1') != sha1(mapping):
+            sys.exit(f'preprocessing map for {name} changed or missing: run init again')
     files = [target] if os.path.isfile(target) else sorted((
         os.path.join(target, f) for f in os.listdir(target) if not f.startswith('.')
         and os.path.isfile(os.path.join(target, f))), key=lambda f: [int(t) if t.isdigit() else t for t in
@@ -220,6 +225,19 @@ if __name__ == '__main__':
     unknown = set(opts) - allowed
     if unknown:
         sys.exit(f'unknown option(s) {sorted(unknown)}\n' + __doc__)
+    token = os.environ.pop('FORMOD_PLUGIN_TOKEN', None)
+    if token and len(args) == 2:
+        # Keep ownership until this process exits, even if the desktop is killed.
+        owl = args[1] if args[0] == 'init' else args[0]
+        worker = open(owl + '.worker', 'r+b')
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(worker.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.lockf(worker, fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+        if worker.read() != token.encode('ascii'):
+            sys.exit('This ForMod launch was superseded')
     if len(args) == 2 and args[0] == 'init':
         if not os.path.isfile(args[1]):
             sys.exit(f'no ontology file {args[1]}')

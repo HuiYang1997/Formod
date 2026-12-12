@@ -61,12 +61,15 @@ public final class FormodEngine {
         public final Map<String, List<String>> changed = new LinkedHashMap<>();
     }
 
+    private static final java.util.Set<Path> ACTIVE = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final Settings settings;
     private final Consumer<String> log;
+    private final String workerToken = java.util.UUID.randomUUID().toString();
     private static final boolean PROCESS_GROUP = Files.isExecutable(Path.of("/usr/bin/setsid"))
             && Files.isExecutable(Path.of("/bin/kill"));
     private volatile Process process;
     private volatile boolean cancelled;
+    private final java.util.Set<ProcessHandle> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public FormodEngine(Settings settings, Consumer<String> log) {
         this.settings = settings;
@@ -104,7 +107,9 @@ public final class FormodEngine {
         // The current ForMod reader counts '(' inside IRIs and even strips Annotation(...) there.
         Matcher unsafe = Pattern.compile("<[^>\\n]*+>").matcher(export.text);
         while (unsafe.find()) {
-            if (unsafe.group().indexOf('(') >= 0) {
+            String iri = unsafe.group();
+            if (iri.indexOf('(') >= 0 && (iri.contains("Annotation(") || iri.contains("Assertion(")
+                    || !export.text.startsWith("Declaration(", export.text.lastIndexOf('\n', unsafe.start()) + 1))) {
                 throw new IllegalArgumentException("ForMod cannot reliably parse '(' inside an IRI: " + unsafe.group());
             }
         }
@@ -116,7 +121,13 @@ public final class FormodEngine {
         Path staging = home.resolve("workspace").resolve(".protege");
         Files.createDirectories(staging);
         // The export, cache record and preprocessing map all belong to this name.
-        try (var channel = java.nio.channels.FileChannel.open(staging.resolve(name + ".lock"),
+        // On POSIX, closing a second descriptor can release this JVM's existing lock.
+        Path path = staging.toRealPath().resolve(name + ".lock");
+        String busyMessage = "Another ForMod run is using " + name + ". Try again when it finishes.";
+        if (!ACTIVE.add(path)) {
+            throw new IOException(busyMessage);
+        }
+        try (var channel = java.nio.channels.FileChannel.open(path,
                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
                 var lock = channel.tryLock()) {
             if (lock != null) {
@@ -124,13 +135,28 @@ public final class FormodEngine {
             }
         } catch (java.nio.channels.OverlappingFileLockException busy) {
             // Another view in this JVM already owns the lock.
+        } finally {
+            ACTIVE.remove(path);
         }
-        throw new IOException("Another ForMod run is using " + name + ". Try again when it finishes.");
+        throw new IOException(busyMessage);
     }
 
     private Result runLocked(OntologyExport export, String name, Collection<String> concepts, Collection<String> roles,
             Path home, Path staging) throws IOException, InterruptedException {
         Path owl = staging.resolve(name + ".owl");
+        // The JVM lock disappears on a crash, but run.py may still be writing this cache.
+        try (var worker = java.nio.channels.FileChannel.open(staging.resolve(name + ".owl.worker"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+                var lock = worker.tryLock(0, 1, false)) {
+            if (lock == null) {
+                throw new IOException("An earlier ForMod worker is still using " + name + ". Try again shortly.");
+            }
+            // Invalidate a delayed launch from a previous JVM before changing the export.
+            worker.truncate(0);
+            if (worker.write(StandardCharsets.US_ASCII.encode(workerToken)) != workerToken.length()) {
+                throw new IOException("Could not register the ForMod worker");
+            }
+        }
         byte[] bytes = export.text.getBytes(StandardCharsets.UTF_8);
         if (!Files.exists(owl) || !Arrays.equals(Files.readAllBytes(owl), bytes)) {
             Files.write(owl, bytes);
@@ -259,10 +285,13 @@ public final class FormodEngine {
         if (settings.preprocess && Files.exists(map)) {  // "changed_axioms": [{"axiom": "...", "from": ["...", ...]}, ...]
             String json = Files.readString(map);
             for (String key : List.of("concept_groups", "role_groups")) {  // "<kept>": ["<kept>", "<merged>", ...]
-                int k = json.indexOf("\"" + key + "\"");
-                int end = k < 0 ? -1 : json.indexOf("}", k);
+                Matcher section = Pattern.compile("\"" + key + "\"\\s*:\\s*\\{").matcher(json);
+                if (!section.find()) {
+                    continue;
+                }
+                int k = section.end(), end = json.indexOf("}", k);
                 Matcher g = Pattern.compile(":\\s*\\[((?:" + STRING + "|[\\s,])*+)\\]")
-                        .matcher(k < 0 ? "" : json.substring(k, end));
+                        .matcher(json.substring(k, end));
                 while (g.find()) {
                     List<String> names = new ArrayList<>();
                     Matcher q = Pattern.compile(STRING).matcher(g.group(1));
@@ -320,10 +349,23 @@ public final class FormodEngine {
             cmd.add(0, "/usr/bin/setsid");
         }
         ProcessBuilder pb = new ProcessBuilder(cmd).directory(home.toFile()).redirectErrorStream(true);
+        pb.environment().put("FORMOD_PLUGIN_TOKEN", workerToken);
         pb.environment().put("FORMOD_TIMEOUT", String.valueOf(settings.timeoutS));
         pb.environment().put("PYTHONIOENCODING", "utf-8");
+        pb.environment().put("PYTHONUTF8", "1");  // also use UTF-8 for open() without an encoding
         Process p = pb.start();
         process = p;
+        if (!PROCESS_GROUP) {
+            // Remember descendants before their parent exits and leaves them holding stdout.
+            Thread tracker = new Thread(() -> {
+                while (process == p && p.isAlive() && !cancelled) {
+                    p.descendants().forEach(seen::add);
+                    java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+                }
+            }, "formod-children");
+            tracker.setDaemon(true);
+            tracker.start();
+        }
         if (cancelled) {
             cancel();
         }
@@ -363,6 +405,7 @@ public final class FormodEngine {
         }
         Thread killer = new Thread(() -> {
             List<ProcessHandle> all = p.descendants().collect(Collectors.toList());
+            seen.stream().filter(ProcessHandle::isAlive).forEach(all::add);
             all.add(p.toHandle());
             all.forEach(ProcessHandle::destroy);
             try {

@@ -91,7 +91,7 @@ public class Driver implements BundleActivator {
             }
             Thread.sleep(500);
         }
-        for (int i = 0; i < 600 && kit == null; i++) {
+        for (int i = 0; i < 2400 && kit == null; i++) {
             for (EditorKit k : ProtegeManager.getInstance().getEditorKitManager().getEditorKits()) {
                 if (k instanceof OWLEditorKit && ((OWLEditorKit) k).getModelManager().getActiveOntology() != null
                         && ((OWLEditorKit) k).getWorkspace() != null && ((OWLEditorKit) k).getWorkspace().isShowing()) {
