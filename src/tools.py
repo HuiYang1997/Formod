@@ -711,7 +711,8 @@ def _not_normal(a):  # more than one constructor, or owl:Thing where the core ex
                               a.startswith('SubClassOf(Object') and 'owl:Thing)' in a[:a.index(')') + 1]))
 
 
-def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (the normalizer handles them)
+def read_owl_lines(path, strict=True, sources=None):  # strict=False: keep non-normal axioms (the normalizer handles them)
+    # sources: dict filled with {returned line: original axiom text} for every axiom whose text was changed here
     import sys
 
     def open_parens(s):  # '(' minus ')' outside "literals" and <IRIs>; only called when the raw counts differ
@@ -725,8 +726,11 @@ def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (
                 line = re.sub(r'"(?:[^"\\]|\\.)*"|<[^>]*>|#.*', lambda m: '' if m[0][0] == '#' else m[0], line)
             if buf or line[:1] in (' ', '\t'):
                 line = line.strip() + '\n'
+            if not buf:
+                src = line.strip()  # original text of the axiom (for the export), joined over its lines
             if buf:  # continuation of an axiom spread over several lines
                 buf = buf[:-1] + ' ' + line if line.strip() else buf
+                src += ' ' + line.strip() if line.strip() else ''
                 if open_parens(buf) > 0:
                     continue
                 line, buf = buf, ''
@@ -755,6 +759,10 @@ def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (
                 old = None
                 while old != line:
                     old, line = line, re.sub(r'Annotation\((?:[^()"]|"(?:[^"\\]|\\.)*")*\)\s*', '', line)
+                if sources is not None:  # the export leaves annotations out, as before
+                    old = None
+                    while old != src:
+                        old, src = src, re.sub(r'Annotation\((?:[^()"]|"(?:[^"\\]|\\.)*")*\)\s*', '', src)
             if line.startswith(('Declaration(', 'Annotation', 'Import(')) or line.strip() == ')':
                 if line.startswith('Declaration(') and '<' in line:  # one entity per declaration
                     declared.add(line[line.index('<') + 1:line.index('>')])
@@ -766,6 +774,8 @@ def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (
                 if _not_normal(line):
                     errors.append(f'line {no}: {line.strip()}')
                 axioms.append(line)
+                if sources is not None and line.strip() != src:
+                    sources.setdefault(line, src)
                 reorder = reorder or kind > 0
                 for r, n in re.findall(r'(ObjectSomeValuesFrom\()?<([^>]*)>', line):
                     used.setdefault(n, 'ObjectProperty' if r else 'Class')
@@ -780,6 +790,9 @@ def read_owl_lines(path, strict=True):  # strict=False: keep non-normal axioms (
                 reorder = reorder or kind > 1 and not chain
                 kind = 2 if chain else 1
                 axioms += new
+                if sources is not None and (len(new) > 1 or line.strip() != src):
+                    for a in new:
+                        sources.setdefault(a, src)
                 for n in names:
                     used.setdefault(n[1:-1], 'ObjectProperty')
             else:

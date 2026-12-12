@@ -49,16 +49,19 @@ class Ontology:
 
     def load_ontology(self):
         path = self.path + self.name_ontology
+        self.sources, self.id_source = {}, {}  # INPUT: original text of the axioms the reader changed
         if self.normalized_flag:  # INPUT: tolerant reader (same lines as the normalizer sees)
-            data = read_owl_lines(path)
+            data = read_owl_lines(path, sources=self.sources)
         else:  # the author's own normalization (nested and ALC input) reads the file as before
             with open(path, 'r') as f:
                 data = f.readlines()
         for line in data:
             self.index_concepts_and_relation(line)
         for line in data:
-            line = self.delete_Annotation(line)
-            self.renew(line)
+            n = self.num_axiom
+            self.renew(self.delete_Annotation(line))
+            if self.num_axiom > n and (line in self.sources or 'owl:' in line):  # INPUT: export the original text
+                self.id_source[n] = self.sources.get(line) or line.strip()  # (renew rewrites owl:Thing as <owl:Thing>)
 
     def index_concepts_and_relation(self, line):
         if '(' not in line or 'Assertion(' in line:

@@ -2053,10 +2053,18 @@ class dominant_ini(trace_inference):
                 self.ontology.axioms.update(self.ontology.axioms_RI)
                 self.ontology.axioms.update(self.ontology.axioms_RC)
 
+            source, written = getattr(self.ontology, 'id_source', {}), set()
             for axiom in self.ontology.axioms:
                 ind_a = self.ontology.axioms[axiom]
                 if ind_a in self.rules2id and str(self.rules2id[ind_a]) in self.answer_literals:
-                    line = str(self.rules2id[ind_a]) + ": "+ trans_back(axiom) 
+                    # INPUT: an axiom the reader rewrote (prefixes, several lines, r == s split) is written as in the file
+                    text = source.get(ind_a)
+                    if text is None:
+                        text = trans_back(axiom)
+                    elif text in written:  # both halves of a split axiom: write it once
+                        continue
+                    written.add(text)
+                    line = str(self.rules2id[ind_a]) + ": " + text
                     f_o.write(line+ "\n")
                     self.n_module_axioms += 1  # FIX: count the axioms actually written (formod_status.csv)
                     print(line)
