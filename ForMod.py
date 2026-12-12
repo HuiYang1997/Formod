@@ -2263,7 +2263,7 @@ def _owl_fingerprint(path, name_ontology, el_plus_mode):
     if "multidef" in FIX and features.get("leftgci"):
         # FIX(multidef): a left existential rule may share its source with a reverse definition.
         features["multidef"] = True
-    return {"reader_version": 1, "owl_sha1": h.hexdigest(), "el_plus": bool(el_plus_mode), **features}
+    return {"reader_version": 2, "owl_sha1": h.hexdigest(), "el_plus": bool(el_plus_mode), **features}
 
 
 def test(path, name_ontology, initialize=False, type='', el_plus_mode=False, verbose=True, start=None, end=None):
