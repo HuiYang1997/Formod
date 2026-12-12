@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<?eclipse version="3.0"?>
+
+<plugin>
+
+    <!-- The ForMod view: available under Window > Views > Ontology views > ForMod modules -->
+    <extension id="FormodViewComponent" point="org.protege.editor.core.application.ViewComponent">
+        <label value="ForMod modules"/>
+        <class value="org.formod.protege.FormodView"/>
+        <headerColor value="@org.protege.ontologycolor"/>
+        <category value="@org.protege.ontologycategory"/>
+    </extension>
+
+</plugin>
