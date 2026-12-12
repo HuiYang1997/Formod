@@ -5,7 +5,7 @@ D=$(cd "$(dirname "$0")" && pwd); OUT=${1:-$D/../target}; M=$HOME/.m2/repository
 CP=$(ls $M/edu/stanford/protege/protege-editor-core/5.6.6/*.jar $M/edu/stanford/protege/protege-editor-owl/5.6.6/*.jar \
      $M/net/sourceforge/owlapi/owlapi-distribution/4.5.29/*.jar | grep -v sources | tr '\n' ':')
 CP=$CP$(find $M/org/osgi $M/org/apache/felix -name "*.jar" 2>/dev/null | tr '\n' ':')
-javac --release 11 -nowarn -cp "$CP" -d $W $D/org/formod/uitest/Driver.java
+javac --release 11 -nowarn -cp "$CP" -d $W $D/org/formod/uitest/Driver.java && rm -f $W/org/formod/uitest/MemoryPreferencesFactory*.class
 cat > $W/MANIFEST.MF <<MF
 Bundle-ManifestVersion: 2
 Bundle-SymbolicName: formod-uitest
@@ -15,3 +15,6 @@ Import-Package: org.osgi.framework,org.protege.editor.core,org.protege.editor.co
 MF
 jar cfm $OUT/formod-uitest.jar $W/MANIFEST.MF -C $W org
 rm -rf $W
+# memory-only preferences for the JVM class path (keeps the real Protégé preferences untouched)
+W=$(mktemp -d); javac --release 11 -nowarn -d $W $D/org/formod/uitest/MemoryPreferencesFactory.java
+jar cf $OUT/memory-prefs.jar -C $W org; rm -rf $W
