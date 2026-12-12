@@ -1182,6 +1182,23 @@ class dominant_ini(trace_inference):
                 raise subprocess.TimeoutExpired(java_numjust, FORMOD_TIMEOUT)
             return seconds
 
+        def run_numjust(**kwargs):
+            remaining()  # do not launch after the deadline
+            with subprocess.Popen(java_numjust, **kwargs) as p:
+                try:
+                    output, _ = p.communicate(timeout=remaining())
+                except BaseException:  # includes the asynchronous FunctionTimedOut
+                    # A launcher can leave Java holding the plugin's pipe if killed first.
+                    if psutil is not None:
+                        try:
+                            for child in psutil.Process(p.pid).children(recursive=True):
+                                child.kill()
+                        except psutil.Error:
+                            pass
+                    p.kill()
+                    raise
+                return subprocess.CompletedProcess(p.args, p.returncode, output)
+
         # compute dominance
         path_result = self.run_dir + 'filter_result.txt'
         # FIX: filter_result.txt is shared by all signatures; remove it first so that a failed java call raises
@@ -1189,13 +1206,17 @@ class dominant_ini(trace_inference):
         if os.path.exists(path_result):
             os.remove(path_result)
         # FIX: optional JVM options for the helper JVM (env FORMOD_NUMJUST_JAVA_OPTS, e.g. -Xmx2g); default: none, as before.
-        opts = shlex.shlex(os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', ''), posix=True)
+        raw_opts = os.environ.get('FORMOD_NUMJUST_JAVA_OPTS', '')
+        # Preserve quoted spans. Elsewhere an apostrophe in a path (O'Brien) is literal.
+        raw_opts = re.sub(r"""("[^"]*"|(?:^|[\s=])'[^']*')|(?<=[^\s=])'""",
+                          lambda match: match[1] or "\"'\"", raw_opts)
+        opts = shlex.shlex(raw_opts, posix=True)
         opts.whitespace_split = True
         opts.commenters = opts.escape = ''  # quoted values, literal Windows paths, no shell
         java_numjust = ['java', *opts,
                         '-jar', 'pakages/numjust/numOfJust.jar', path_owl, path_sub, path_result]
         if queries:
-            first = subprocess.run(java_numjust, timeout=remaining(), stdout=subprocess.DEVNULL)
+            first = run_numjust(stdout=subprocess.DEVNULL)
             if first.returncode and os.path.exists(path_result):
                 os.remove(path_result)  # the helper opens its output before processing the queries
         else:  # FIX: no pair to check; the helper would throw ArrayIndexOutOfBoundsException on the empty query file
@@ -1206,8 +1227,12 @@ class dominant_ini(trace_inference):
                 break
             say(f'WARNING: numOfJust wrote no {path_result}; retry {attempt} (last 30 lines)', flush=True)
             time.sleep(min(attempt, remaining()))
-            shown = subprocess.run(java_numjust, timeout=remaining(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='backslashreplace')
-            say('\n'.join(shown.stdout.splitlines()[-30:]), flush=True)
+            shown = run_numjust(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='backslashreplace')
+            tail = '\n'.join(shown.stdout.splitlines()[-30:])
+            try:
+                say(tail, flush=True)
+            except UnicodeEncodeError:  # stdout can be narrower than the JVM output
+                say(tail.encode('ascii', 'backslashreplace').decode('ascii'), flush=True)
             if shown.returncode:
                 if os.path.exists(path_result):
                     os.remove(path_result)

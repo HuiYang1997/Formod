@@ -85,6 +85,10 @@ public class Driver implements BundleActivator {
             boolean ready = false;
             for (Window w : Window.getWindows()) {
                 ready |= w.isShowing() && w.getClass().getName().contains("WorkspaceFrame");
+                if (w.isShowing() && w instanceof JDialog && "Automatic Update".equals(((JDialog) w).getTitle())) {
+                    out.println("DIALOG Automatic Update");
+                    SwingUtilities.invokeLater(w::dispose);
+                }
             }
             if (ready) {
                 break;
